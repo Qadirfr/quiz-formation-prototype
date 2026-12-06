@@ -62,7 +62,11 @@ from utils.visual_templates import (
 )
 from utils.export_utils import quiz_to_csv_bytes, quiz_to_json_bytes, quiz_to_markdown, quiz_to_markdown_bytes
 from utils.file_reader import clean_training_text, read_uploaded_file
+from utils import cdpo_preassessment as cdpo
 from utils.learner_db import (
+    get_learner_attempt,
+    start_or_resume_learner_attempt,
+    submit_graded_attempt,
     create_or_get_learner,
     finish_attempt,
     get_attempt_answers,
@@ -700,6 +704,7 @@ def logout() -> None:
         "role",
         "learner",
         "trainer_authenticated",
+        "cdpo_pilot_attempt",
         "user_role",
         "active_attempt_id",
         "active_quiz_for_test",
@@ -2344,8 +2349,19 @@ def render_attempt_report(attempt: Dict[str, Any], details: List[Dict[str, Any]]
             snapshot = answer.get("question_snapshot_json") or {}
             render_question_context_and_media(snapshot)
             st.write(answer["question_text"])
-            st.caption(f"Réponse apprenant : {answer['user_answer_json']}")
-            st.caption(f"Correction : {answer['correct_answer_json']}")
+            if snapshot.get("cdpo_pilot"):
+                case_id = snapshot.get("case_id")
+                if snapshot.get("image_alt") and case_id in cdpo.CASE_IDS:
+                    st.image(str(cdpo.WIDGET / "images" / f"{case_id}.png"), caption=snapshot["image_alt"])
+                for label, field in (("Ta réponse", "user_answer_json"), ("Réponse attendue", "correct_answer_json")):
+                    st.markdown(f"**{label}**")
+                    for line in parse_json_text(answer[field]):
+                        st.text(line)
+                if snapshot.get("source_excerpt"):
+                    st.caption(snapshot["source_excerpt"])
+            else:
+                st.caption(f"Réponse apprenant : {answer['user_answer_json']}")
+                st.caption(f"Correction : {answer['correct_answer_json']}")
 
             if ok is False:
                 box(answer.get("selected_feedback") or "La réponse choisie n'est pas la réponse attendue.")
@@ -2379,6 +2395,16 @@ def render_attempt_report(attempt: Dict[str, Any], details: List[Dict[str, Any]]
 def login_screen() -> None:
     render_v22_13_login_home_intro()
 
+    pilot_link = st.query_params.get("pilote") == "cdpo"
+    if pilot_link:
+        st.subheader("CDPO Pre-assessment · Test apprenant")
+        try:
+            count = len(cdpo.questions())
+        except cdpo.PilotUnavailable as exc:
+            st.warning(str(exc))
+        else:
+            st.success(f"Pré-assessment disponible · {count} questions · 30 minutes indicatives.")
+            st.caption("Connecte-toi puis sélectionne « Tester le pré-assessment CDPO » dans « Quiz préparé ».")
 
     col_learner, col_trainer = st.columns(2)
 
@@ -2388,7 +2414,7 @@ def login_screen() -> None:
 
         learner_name = st.text_input("Nom / prénom", key="login_learner_name")
         learner_email = st.text_input("Email ou identifiant", key="login_learner_email")
-        learner_group = st.text_input("Groupe / session", key="login_learner_group")
+        learner_group = st.text_input("Groupe / session", value="TEST-CDPO" if pilot_link else "", key="login_learner_group")
         access_code = st.text_input("Code d’accès", type="password", key="login_learner_code")
 
         if st.button("Entrer comme apprenant", type="primary", width="stretch"):
@@ -6878,6 +6904,54 @@ Pour une image, renseigne `media_url`, puis éventuellement `media_caption` et `
         st.warning("Après modification, relance l’application.")
 
 
+def render_cdpo_pilot(learner):
+    import streamlit.components.v1 as components
+
+    attempt_id = st.session_state.get("cdpo_pilot_attempt")
+    if not attempt_id:
+        if not st.button("Tester le pré-assessment CDPO", type="primary", key="start_cdpo"):
+            return False
+        try:
+            cdpo.questions()
+        except cdpo.PilotUnavailable as exc:
+            st.info(str(exc))
+            return True
+        attempt_id = start_or_resume_learner_attempt(learner["id"], cdpo.TITLE)
+        st.session_state.cdpo_pilot_attempt = attempt_id
+
+    attempt = get_learner_attempt(attempt_id, learner["id"])
+    if not attempt or attempt["quiz_title"] != cdpo.TITLE:
+        st.session_state.pop("cdpo_pilot_attempt", None)
+        st.rerun()
+    if attempt["finished_at"]:
+        st.success("Ton bilan est enregistré dans « Mes résultats et restitutions ».")
+        if st.button("Revenir aux quiz préparés", key="cdpo_menu"):
+            st.session_state.pop("cdpo_pilot_attempt", None)
+            st.rerun()
+        render_attempt_report(attempt, get_attempt_answers(attempt_id), show_learner=False)
+        return True
+
+    widget = components.declare_component("cdpo_pilot", path=str(cdpo.WIDGET))
+    submission = widget(attempt_id=attempt_id, questions=cdpo.public_questions(),
+                        key=f"cdpo_pilot_{attempt_id}", default=None)
+    if submission is not None:
+        try:
+            if not isinstance(submission, dict) or submission.get("attempt_id") != attempt_id:
+                raise ValueError("Vérifie que la tentative ouverte est la bonne.")
+            results = cdpo.grade(submission.get("answers"))
+            submit_graded_attempt(attempt_id, learner["id"], cdpo.TITLE, results,
+                                  recommendation_from_percentage)
+        except ValueError as exc:
+            st.error(str(exc))
+        except Exception:
+            st.error("Le bilan n’a pas pu être enregistré. Ta saisie reste disponible dans cet onglet.")
+            st.button("Réessayer l’enregistrement", key="cdpo_retry")
+        else:
+            st.session_state.last_completed_attempt_id = attempt_id
+            st.rerun()
+    return True
+
+
 def learner_app() -> None:
     learner = st.session_state.learner
     learner_name = (
@@ -7257,6 +7331,8 @@ def learner_app() -> None:
 
         else:
             st.markdown("### Quiz préparé")
+            if str(learner_group).strip().casefold() == cdpo.PILOT_GROUP and render_cdpo_pilot(learner):
+                return
             st.caption(
                 "Choisis un quiz déjà préparé par le formateur. "
                 "Ce mode évite de charger la banque de questions et les sessions en direct."
@@ -7286,6 +7362,10 @@ def learner_app() -> None:
                     loaded_quiz = load_quiz(selected["id"])
                     if loaded_quiz is None:
                         st.error("Quiz introuvable.")
+                    elif (str(learner_group).strip().casefold() == cdpo.PILOT_GROUP
+                          and cdpo.is_prepared_pilot(loaded_quiz)):
+                        st.session_state.cdpo_pilot_attempt = start_or_resume_learner_attempt(learner["id"], cdpo.TITLE)
+                        st.rerun()
                     else:
                         attempt_id = start_attempt(
                             learner_id=learner["id"],

@@ -194,6 +194,16 @@ def list_training_sessions(limit: int = 100) -> List[Dict[str, Any]]:
     return rows
 
 
+def find_sessions_with_pilot_cases():
+    init_session_db()
+    mark = "%s" if _pg() else "?"
+    rows = _fetchall(
+        f"SELECT questions_json FROM training_sessions WHERE CAST(questions_json AS TEXT) LIKE {mark} ORDER BY id DESC",
+        ("%CDPO-PRE-M-%",),
+    )
+    return [_session_from_row(row)["questions"] for row in rows]
+
+
 def _session_from_row(row: Any) -> Dict[str, Any]:
     data = _row(row)
     data["show_correction"] = bool(data.get("show_correction"))

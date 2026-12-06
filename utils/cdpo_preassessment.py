@@ -90,6 +90,7 @@ class PilotUnavailable(ValueError):
 
 @lru_cache(maxsize=1)
 def questions():
+    from utils.session_db import find_sessions_with_pilot_cases
     from utils.question_bank import get_active_cdpo_pilot_cases
     from utils.database import find_cdpo_pilot_quizzes
     from utils.db_runtime import get_setting
@@ -101,6 +102,11 @@ def questions():
     bank_items = from_prepared_quiz({"questions": get_active_cdpo_pilot_cases(CASE_IDS)})
     if bank_items:
         return bank_items
+    for session_items in find_sessions_with_pilot_cases():
+        if isinstance(session_items, list):
+            items = from_prepared_quiz({"questions": session_items})
+            if items:
+                return items
     # Une installation sans ce quiz peut recevoir la sélection privée au déploiement.
     private_export = get_setting("CDPO_PILOT_EXPORT")
     if private_export:

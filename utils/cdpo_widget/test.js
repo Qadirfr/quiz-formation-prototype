@@ -1,0 +1,160 @@
+"use strict";
+
+const root = document.getElementById("assessment");
+const labels = {single:"Choix unique", multiple:"Sélection multiple", image:"Image cliquable", match:"Appariement", sort:"Tri de cartes", order:"Remise en ordre", fill:"Texte à compléter"};
+const guides = {single:"Choisis une réponse.", multiple:"Sélectionne deux propositions. Pour changer un choix, décoche-le d’abord.", image:"Clique sur la ligne de l’image, ou sélectionne son intitulé sous l’image.", match:"Associe chaque situation à la bonne réponse.", sort:"Pour chaque carte, choisis la catégorie correspondante. Une catégorie peut servir plusieurs fois.", order:"Clique sur les étapes dans l’ordre choisi. Tu peux retirer une étape pour la replacer.", fill:"Choisis un terme dans chaque liste."};
+let questions = [];
+let attemptId;
+let storageKey;
+let state;
+let parentOrigin;
+let submission = 0;
+const clean = () => ({screen:"intro", index:0, answers:questions.map(() => ({unknown:false, values:[]}))});
+function resume() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(storageKey));
+    if (saved && ["intro","test","review"].includes(saved.screen) && Number.isInteger(saved.index) &&
+        saved.index >= 0 && saved.index < questions.length && saved.answers?.length === questions.length &&
+        saved.answers.every((a,i) => a && typeof a.unknown==="boolean" && Array.isArray(a.values) && a.values.every(v=>v===null || (Number.isInteger(v) && v>=0 && v<questions[i].options.length)))) return saved;
+  } catch {}
+  return clean();
+}
+
+function save() { try { sessionStorage.setItem(storageKey, JSON.stringify(state)); } catch {} }
+const esc = value => String(value).replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+function complete(q,a) {
+  if (a.unknown) return true;
+  return a.values.length === q.needed && Array.from(a.values).every(Number.isInteger);
+}
+const tally = () => questions.filter((q,i)=>complete(q,state.answers[i])).length;
+const button = (action, text, cls="button", extra="") => '<button type="button" class="'+cls+'" data-action="'+action+'" '+extra+'>'+esc(text)+'</button>';
+function navigate(screen,index=state.index) {
+  state.screen=screen;state.index=index;save();render();
+  window.scrollTo(0,0);
+  root.querySelector("[data-heading]")?.focus({preventScroll:true});
+}
+function intro() {
+  return '<section class="hero"><p class="eyebrow">Formation DPO · Évaluation de départ</p><h1 data-heading tabindex="-1">CDPO Pre-assessment</h1><p>Où en es-tu avant de démarrer la formation ? Repère ce que tu maîtrises déjà et les sujets à travailler pendant la semaine.</p></section>'+
+    '<div class="summary-grid"><div class="domain"><strong>'+questions.length+'</strong><span>questions</span></div><div class="domain"><strong>7</strong><span>formats interactifs</span></div><div class="domain"><strong>30 min</strong><span>durée indicative</span></div></div>'+
+    '<section class="card"><h2>Passer le test</h2><p class="subhead">Les questions alternent entre les principes et les droits, les responsabilités des acteurs et les mesures de protection.</p><p>Tu peux modifier tes choix avant de terminer ou sélectionner « Je ne sais pas encore ». Tu retrouveras tes réponses et les explications dans le bilan.</p><div class="actions">'+button("start","Commencer le pré-assessment")+'</div><p class="soft subhead">Après validation, retrouve ta correction dans « Mes résultats et restitutions ».</p></section>';
+}
+function optionButtons(q,a,multi=false) {
+  return '<div class="list '+(multi?'multi':'')+'">'+q.options.map((o,i)=>{
+    const selected=a.values.includes(i);
+    const disabled=multi && !selected && a.values.length===q.needed;
+    const mark=selected?'✓':multi?'':String.fromCharCode(65+i);
+    return '<button type="button" class="pick" data-choice="'+i+'" '+(disabled?"disabled":"")+' aria-pressed="'+selected+'"><span class="marker" aria-hidden="true">'+mark+'</span>'+esc(o)+'</button>';
+  }).join('')+'</div>';
+}
+function sortFields(q,a) {
+  return '<div class="list">'+q.rows.map((r,j)=>'<fieldset class="sortcard"><legend>'+esc(r)+'</legend><div class="sort-options">'+q.options.map((o,k)=>button("sort-"+j+"-"+k,o,"quiet",'aria-pressed="'+(a.values[j]===k)+'"')).join('')+'</div></fieldset>').join('')+'</div>';
+}
+function rowFields(q,a) {
+  return '<div class="list">'+q.rows.map((r,j)=>'<div class="row"><label for="field-'+j+'">'+esc(r)+'</label><select id="field-'+j+'" data-field="'+j+'"><option value="">Choisir…</option>'+q.options.map((o,i)=>'<option value="'+i+'" '+(a.values[j]===i?'selected':'')+'>'+esc(o)+'</option>').join('')+'</select></div>').join('')+'</div>';
+}
+function imageFields(q,a) {
+  return '<figure class="imageboard"><img src="'+esc(q.image)+'" alt="'+esc(q.alt)+'" width="880" height="548">'+q.zones.map((y,i)=>'<button type="button" class="region" style="top:'+Number(y)+'%" data-region="'+i+'" aria-label="Zone '+(i+1)+' · '+esc(q.options[i])+'" aria-pressed="'+(a.values[0]===i)+'"></button>').join('')+'</figure><div class="list">'+q.options.map((o,i)=>button("zone-"+i,(i+1)+" · "+o,"pick",'aria-pressed="'+(a.values[0]===i)+'"')).join('')+'</div>';
+}
+function orderFields(q,a) {
+  const available=q.options.map((o,i)=>a.values.includes(i)?"":button("add-"+i,o,"pick")).join("");
+  const order=a.values.map((v,j)=>'<div class="orderline"><b>'+(j+1)+'</b><span>'+esc(q.options[v])+'</span>'+button('remove-'+v,'Retirer','move','aria-label="'+esc("Retirer : "+q.options[v])+'"')+'</div>').join('');
+  return (available?'<h3 class="subhead">Étapes à placer</h3><div class="list">'+available+'</div>':'')+'<h3 class="subhead">Ton ordre</h3><div class="list">'+(order||'<p class="soft">Aucune étape placée.</p>')+'</div>';
+}
+function questionFields(q,a) {
+  if(q.mode==="sort") return sortFields(q,a);
+  if(q.rows) return rowFields(q,a);
+  if(q.mode==="image") return imageFields(q,a);
+  if(q.mode==="order") return orderFields(q,a);
+  return optionButtons(q,a,q.mode==="multiple");
+}
+function mapTiles() {
+  return '<div class="matrix">'+questions.map((q,i)=>{
+    const a=state.answers[i];
+    const status=a.unknown?"Je ne sais pas encore":complete(q,a)?"Répondu":a.values.some(Number.isInteger)?"À compléter":"À répondre";
+    return '<button type="button" class="tile" data-jump="'+i+'" aria-label="'+esc("Question "+(i+1)+", "+labels[q.mode]+", "+status)+'"><b>'+(i+1)+' · '+esc(labels[q.mode])+'</b><small>'+status+'</small></button>';
+  }).join('')+'</div>';
+}
+function test() {
+  const i=state.index,q=questions[i],a=state.answers[i];
+  return '<div class="navrow"><span class="testtitle">CDPO Pre-assessment</span><span class="soft">Question '+(i+1)+' sur '+questions.length+'</span></div><div class="bar" aria-hidden="true"><span style="width:'+((i+1)*100/questions.length)+'%"></span></div>'+
+  '<section class="card"><p class="eyebrow">'+esc(labels[q.mode])+'</p><h1 class="question" data-heading tabindex="-1">'+esc(q.prompt)+'</h1><p class="instruction">'+esc(guides[q.mode])+'</p>'+questionFields(q,a)+
+  '<div class="unknown">'+button("unknown","Je ne sais pas encore","quiet",'aria-pressed="'+a.unknown+'"')+'</div><div class="controls navrow">'+button("previous","Précédente","quiet",i===0?"disabled":"")+button("next",i===questions.length-1?"Revoir mes réponses":"Suivante","button",complete(q,a)?"":"disabled")+'</div>'+(tally()===questions.length && i<questions.length-1?'<div class="actions">'+button('review','Revenir à la relecture','quiet')+'</div>':'')+'</section><details><summary>Aller à une question</summary>'+mapTiles()+'</details>';
+}
+function review() {
+  const n=tally(), left=questions.length-n;
+  return '<section class="hero"><p class="eyebrow">CDPO Pre-assessment</p><h1 data-heading tabindex="-1">Relire mes réponses</h1><p>'+ (left?'Il reste '+left+' question'+(left>1?'s':'')+' à compléter.':'Tes '+questions.length+' réponses sont prêtes. Tu peux encore les modifier avant de voir la correction.')+'</p></section><section class="card"><h2>Mes questions</h2><p class="soft">Sélectionne une question pour retrouver ton choix.</p>'+mapTiles()+'<div class="actions">'+(left?button("unfinished","Reprendre les questions à compléter"):button("submit","Terminer et voir mon bilan"))+'</div></section>';
+}
+function render() {
+  root.innerHTML=({intro,test,review})[state.screen]();
+}
+function updateAnswer(control) {
+  save();render();
+  if(control) root.querySelector(control)?.focus({preventScroll:true});
+}
+root.addEventListener("change",e=>{
+  if(state.screen!=="test" || !e.target.matches("[data-field]")) return;
+  const j=Number(e.target.dataset.field),a=state.answers[state.index];
+  a.unknown=false;a.values[j]=e.target.value===""?null:Number(e.target.value);
+  updateAnswer("[data-field='"+j+"']");
+});
+root.addEventListener("click",e=>{
+  const b=e.target.closest("button");if(!b || b.disabled)return;
+  const act=b.dataset.action, i=state.index, q=questions[i], a=state.answers[i];
+  if(b.hasAttribute("data-jump"))return navigate("test",Number(b.dataset.jump));
+  if(act==="start")return navigate("test",0);
+  if(act==="review" && tally()===questions.length)return navigate("review");
+  if(act==="submit" && tally()===questions.length){
+    b.disabled = true;
+    b.textContent = "Enregistrement…";
+    submission += 1;
+    post("streamlit:setComponentValue", {value: {attempt_id: attemptId, answers: state.answers, submission}, dataType: "json"});
+    return;
+  }
+  if(act==="unfinished")return navigate("test",questions.findIndex((v,j)=>!complete(v,state.answers[j])));
+  if(act==="previous" && i>0)return navigate("test",i-1);
+  if(act==="next" && complete(q,a))return i===questions.length-1?navigate("review"):navigate("test",i+1);
+  if(state.screen!=="test")return;
+  let focus;
+  if(act==="unknown"){a.unknown=!a.unknown;a.values=[];focus='[data-action="unknown"]';}
+  else if(act?.startsWith("sort-")){
+    const [,j,k]=act.split("-").map(Number);
+    a.unknown=false;a.values[j]=k;focus="[data-action='"+act+"']";
+  } else if(b.hasAttribute("data-choice")){
+    const idx=Number(b.dataset.choice);a.unknown=false;
+    if(q.mode==="multiple") {
+      if(a.values.includes(idx))a.values=a.values.filter(v=>v!==idx);
+      else if(a.values.length<q.needed)a.values.push(idx);
+      else return;
+    } else a.values=[idx];
+    focus="[data-choice='"+idx+"']";
+  } else if(b.hasAttribute("data-region") || act?.startsWith("zone-")){
+    const isRegion=b.hasAttribute("data-region");const idx=Number(isRegion?b.dataset.region:act.slice(5));
+    a.unknown=false;a.values=[idx];focus=isRegion?"[data-region='"+idx+"']":"[data-action='zone-"+idx+"']";
+  } else if(act?.startsWith("add-")||act?.startsWith("remove-")){
+    const [op,n]=act.split("-"),idx=Number(n);a.unknown=false;
+    if(op==="add" && !a.values.includes(idx))a.values.push(idx);
+    if(op==="remove")a.values=a.values.filter(v=>v!==idx);
+    focus=op==="add"?(a.values.length===q.options.length?'[data-action="next"]':'[data-action^="add-"]'):"[data-action='add-"+idx+"']";
+  } else return;
+  updateAnswer(focus);
+});
+
+function post(type, data) {
+  window.parent.postMessage({isStreamlitMessage: true, type, ...data}, parentOrigin || "*");
+}
+window.addEventListener("message", event => {
+  if (event.source !== window.parent || event.data?.type !== "streamlit:render") return;
+  const args = event.data.args;
+  parentOrigin = event.origin;
+  if (attemptId !== args.attempt_id) {
+    attemptId = args.attempt_id;
+    questions = args.questions;
+    storageKey = "cdpo-draft-" + attemptId;
+    state = resume();
+  }
+  render();
+});
+new ResizeObserver(() => {
+  post("streamlit:setFrameHeight", {height: Math.ceil(document.body.getBoundingClientRect().height) + 2});
+}).observe(document.body);
+post("streamlit:componentReady", {apiVersion: 1});

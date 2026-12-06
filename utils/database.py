@@ -202,6 +202,18 @@ def list_saved_quizzes_with_content(limit: int = 500) -> List[Dict[str, Any]]:
     return result
 
 
+def find_cdpo_pilot_quizzes():
+    """Charge uniquement les quiz CDPO de 20 questions pour reconnaître les cas de l'essai."""
+    init_quiz_history_db()
+    mark = "%s" if _pg() else "?"
+    rows = _fetchall(f"""
+        SELECT quiz_json FROM saved_quizzes
+        WHERE question_count = 20 AND CAST(quiz_json AS TEXT) LIKE {mark}
+        ORDER BY id DESC
+    """, ('%"CDPO-PRE-M-01"%',))
+    return [_json_load(row["quiz_json"]) or {} for row in rows]
+
+
 def load_quiz(quiz_id: int) -> Optional[Dict[str, Any]]:
     init_quiz_history_db()
     if _pg():

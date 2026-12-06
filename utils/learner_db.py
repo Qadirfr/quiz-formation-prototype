@@ -235,7 +235,7 @@ def start_attempt(learner_id: int, quiz_id: Optional[int], quiz_title: str) -> i
         return int(cursor.lastrowid)
 
 
-def save_attempt_result(
+def _answer_values(
     attempt_id: int,
     question_index: int,
     question: Dict[str, Any],
@@ -245,10 +245,9 @@ def save_attempt_result(
     score: float,
     selected_feedback: str = "",
     correct_feedback: str = "",
-) -> None:
-    init_learner_db()
+) -> tuple:
     is_correct_db = None if is_correct is None else (bool(is_correct) if _pg() else (1 if is_correct else 0))
-    values = (
+    return (
         attempt_id,
         question_index,
         question.get("type", ""),
@@ -270,36 +269,98 @@ def save_attempt_result(
         _json_value(question),
     )
 
-    if _pg():
-        sql = """
-            INSERT INTO learner_answers (
-                attempt_id, question_index, question_type, question_text,
-                user_answer_json, correct_answer_json, is_correct, score,
-                domain, subdomain, learning_objective, concept_evaluated,
-                cognitive_level, competency, explanation, selected_feedback,
-                correct_feedback, remediation, question_snapshot_json
-            )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-        """
-        with get_connection() as conn:
-            with conn.cursor() as cur:
-                cur.execute(sql, values)
-            conn.commit()
-        return
 
-    sql = """
+def _insert_answer_sql():
+    placeholder = "%s" if _pg() else "?"
+    return """
         INSERT INTO learner_answers (
             attempt_id, question_index, question_type, question_text,
             user_answer_json, correct_answer_json, is_correct, score,
             domain, subdomain, learning_objective, concept_evaluated,
             cognitive_level, competency, explanation, selected_feedback,
             correct_feedback, remediation, question_snapshot_json
-        )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    """
+        ) VALUES (""" + ", ".join([placeholder] * 19) + ")"
+
+
+def save_attempt_result(
+    attempt_id: int,
+    question_index: int,
+    question: Dict[str, Any],
+    user_answer: Any,
+    correct_answer: Any,
+    is_correct: Optional[bool],
+    score: float,
+    selected_feedback: str = "",
+    correct_feedback: str = "",
+) -> None:
+    init_learner_db()
+    values = _answer_values(attempt_id, question_index, question, user_answer,
+                            correct_answer, is_correct, score, selected_feedback, correct_feedback)
     with get_connection() as conn:
-        conn.execute(sql, values)
+        conn.execute(_insert_answer_sql(), values)
         conn.commit()
+
+
+def start_or_resume_learner_attempt(learner_id, quiz_title):
+    init_learner_db()
+    pg = _pg()
+    mark = "%s" if pg else "?"
+    with get_connection() as conn:
+        if pg:
+            conn.execute("SELECT id FROM learners WHERE id = %s FOR UPDATE", (learner_id,))
+        else:
+            conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            f"SELECT id FROM quiz_attempts WHERE learner_id = {mark} AND quiz_title = {mark} "
+            "AND quiz_id IS NULL AND finished_at IS NULL ORDER BY id DESC LIMIT 1",
+            (learner_id, quiz_title),
+        ).fetchone()
+        if row:
+            return int(row["id"])
+        cursor = conn.execute(
+            f"INSERT INTO quiz_attempts (learner_id, quiz_title) VALUES ({mark}, {mark})"
+            + (" RETURNING id" if pg else ""), (learner_id, quiz_title),
+        )
+        attempt_id = cursor.fetchone()["id"] if pg else cursor.lastrowid
+        conn.commit()
+        return int(attempt_id)
+
+
+def submit_graded_attempt(attempt_id, learner_id, quiz_title, results, level_for_percentage):
+    """Enregistre le bilan et toutes ses réponses dans une même transaction."""
+    init_learner_db()
+    pg = _pg()
+    mark = "%s" if pg else "?"
+    where = f"WHERE id = {mark} AND learner_id = {mark} AND quiz_title = {mark}"
+    identity = (attempt_id, learner_id, quiz_title)
+    with get_connection() as conn:
+        if not pg:
+            conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT finished_at FROM quiz_attempts " + where
+                           + (" FOR UPDATE" if pg else ""), identity).fetchone()
+        if row is None:
+            raise ValueError("Cette tentative ne correspond pas au test en cours.")
+        if row["finished_at"] is None:
+            values = [_answer_values(attempt_id=attempt_id, **item) for item in results]
+            cursor = conn.cursor()
+            try:
+                cursor.executemany(_insert_answer_sql(), values)
+            finally:
+                cursor.close()
+            score = sum(item["score"] for item in results)
+            percentage = round(100 * score / len(results), 1)
+            conn.execute(
+                f"UPDATE quiz_attempts SET finished_at = CURRENT_TIMESTAMP, score = {mark}, "
+                f"max_score = {mark}, percentage = {mark}, recommended_level = {mark} " + where,
+                (score, len(results), percentage, level_for_percentage(percentage), *identity),
+            )
+        conn.commit()
+
+
+def get_learner_attempt(attempt_id, learner_id):
+    mark = "%s" if _pg() else "?"
+    rows = _attempts(f"WHERE qa.id = {mark} AND qa.learner_id = {mark}", (attempt_id, learner_id), limit=1)
+    return rows[0] if rows else None
 
 
 def finish_attempt(

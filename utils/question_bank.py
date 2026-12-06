@@ -266,6 +266,24 @@ def _group_count(field: str) -> List[Dict[str, Any]]:
     return _fetchall(sql)
 
 
+def get_active_questions_by_case_ids(case_ids):
+    if not case_ids:
+        return []
+    init_question_bank_db()
+    pg = _pg()
+    field = "question_json->>'case_id'" if pg else "json_extract(question_json, '$.case_id')"
+    placeholders = ", ".join(["%s" if pg else "?"] * len(case_ids))
+    rows = _fetchall(
+        f"SELECT question_json FROM question_bank WHERE is_active AND {field} IN ({placeholders}) ORDER BY id DESC",
+        tuple(case_ids),
+    )
+    by_id = {}
+    for row in rows:
+        question = _json_load(row["question_json"])
+        by_id.setdefault(question["case_id"], question)
+    return [by_id[case_id] for case_id in case_ids if case_id in by_id]
+
+
 def get_question_bank_stats() -> Dict[str, Any]:
     init_question_bank_db()
     if _pg():

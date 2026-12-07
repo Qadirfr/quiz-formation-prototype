@@ -26,7 +26,8 @@ def encode(value):
 @lru_cache(maxsize=8)
 def _sqlite_schema(path):
     with closing(get_connection()) as conn:
-        conn.executescript(Path(__file__).with_name("written_schema.sql").read_text())
+        for name in ("written_schema.sql", "enrol_schema.sql"):
+            conn.executescript(Path(__file__).with_name(name).read_text())
 
 
 @contextmanager
@@ -43,11 +44,15 @@ def _db(write=False):
 
             def execute(sql, params=()):
                 if pg:
-                    sql = (
-                        sql.replace("written_exams", "formation_ecrite.written_exams")
-                        .replace("written_copies", "formation_ecrite.written_copies")
-                        .replace("?", "%s")
-                    )
+                    for table in (
+                        "written_exams",
+                        "written_copies",
+                        "enrol_accounts",
+                        "enrol_cohorts",
+                        "enrol_owner",
+                    ):
+                        sql = sql.replace(table, "formation_ecrite." + table)
+                    sql = sql.replace("?", "%s")
                 return conn.execute(sql, params)
 
             yield execute
@@ -72,8 +77,7 @@ def _unpack(row):
 def catalog():
     with _db() as run:
         return [
-            dict(r)
-            for r in run("SELECT slug,title,minutes FROM written_exams ORDER BY title").fetchall()
+            dict(r) for r in run("SELECT slug,title,minutes FROM written_exams ORDER BY title").fetchall()
         ]
 
 
@@ -99,6 +103,20 @@ def issue(slug, staff_code, login, limits):
         raise ExamError("La limite doit être comprise entre 0 et 10 000 mots.")
     token = secrets.token_urlsafe(18)
     with _db(True) as run:
+        account = run("SELECT paper_key FROM enrol_accounts WHERE login=?", (login,)).fetchone()
+        if account:
+            from utils.enrolment import written_token
+
+            token = written_token(account, slug)
+            paper = run(
+                "INSERT INTO written_copies AS existing(id,exam,login,token_hash,limits) VALUES(?,?,?,?,?) "
+                "ON CONFLICT(token_hash) DO UPDATE SET limits=excluded.limits "
+                "WHERE existing.state='draft' AND existing.version=0 RETURNING id",
+                (secrets.token_hex(12), slug, login, digest(token), encode(limits)),
+            ).fetchone()
+            if not paper:
+                raise ExamError("Cette copie a déjà été commencée.")
+            return None
         run(
             "INSERT INTO written_copies(id,exam,login,token_hash,limits) VALUES(?,?,?,?,?)",
             (secrets.token_hex(12), slug, login, digest(token), encode(limits)),
@@ -175,9 +193,7 @@ def save_copy(login, token, event):
             ),
         ).rowcount
         if changed != 1:
-            raise ExamError(
-                "La copie a changé. Recharge la version enregistrée avant de poursuivre."
-            )
+            raise ExamError("La copie a changé. Recharge la version enregistrée avant de poursuivre.")
 
 
 def submissions(slug, staff_code):
@@ -217,9 +233,7 @@ def grade(slug, staff_code, copy_id, version, marks, publish=False):
         if score is None and publish:
             raise ExamError(f"Indique une note pour la question {q['number']} avant de publier.")
         if score is not None and (
-            type(score) not in (float, int)
-            or not math.isfinite(score)
-            or not 0 <= score <= q["points"]
+            type(score) not in (float, int) or not math.isfinite(score) or not 0 <= score <= q["points"]
         ):
             raise ExamError(f"Vérifie le barème de la question {q['number']}.")
         if not isinstance(mark.get("comment"), str) or len(mark["comment"]) > 50000:

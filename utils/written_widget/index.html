@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Copie d’examen</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        color: #153a33;
+        font:
+          16px/1.5 system-ui,
+          sans-serif;
+        background: #fff;
+      }
+      main {
+        max-width: 900px;
+        margin: 0 auto;
+        padding: 10px 6px;
+      }
+      h2 {
+        font-size: 1.55rem;
+        line-height: 1.25;
+        margin: 0.5rem 0 1rem;
+      }
+      h3,
+      label,
+      summary {
+        font-size: 1rem;
+        font-weight: 650;
+      }
+      p {
+        white-space: pre-line;
+        margin: 0.4rem 0 1rem;
+      }
+      .meta,
+      small {
+        color: #426359;
+      }
+      textarea {
+        width: 100%;
+        font: inherit;
+        padding: 0.75rem;
+        border-radius: 8px;
+        border: 1px solid #799a90;
+        resize: vertical;
+        min-height: 8rem;
+        margin: 0.5rem 0;
+      }
+      textarea:focus,
+      button:focus-visible,
+      summary:focus-visible {
+        outline: 3px solid #ac5a11;
+        outline-offset: 2px;
+      }
+      details {
+        margin: 1rem 0;
+        padding: 0.65rem 0.85rem;
+        background: #f3f7f5;
+        border-radius: 8px;
+      }
+      button {
+        font: inherit;
+        color: #134e41;
+        background: white;
+        border: 1px solid #74968b;
+        border-radius: 7px;
+        padding: 0.5rem 0.85rem;
+        cursor: pointer;
+      }
+      button:disabled {
+        opacity: 0.55;
+        cursor: default;
+      }
+      .primary {
+        background: #145b47;
+        color: white;
+      }
+      nav,
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.6rem;
+        align-items: center;
+        margin-top: 1rem;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1rem;
+        border-bottom: 1px solid #d5e0dc;
+        padding: 0.45rem 0;
+      }
+      .row button {
+        text-align: left;
+      }
+      .warning {
+        color: #85382b;
+        font-weight: 600;
+      }
+      #sync {
+        min-height: 1.5em;
+        margin: 0.6rem 0;
+      }
+      #counter {
+        display: block;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div id="view"></div>
+      <div id="sync" role="status" aria-live="polite"></div>
+      <div id="recovery"></div>
+    </main>
+    <script src="exam.js"></script>
+  </body>
+</html>

@@ -5,6 +5,7 @@ import os
 import sqlite3
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -81,11 +82,37 @@ def _get_postgres_pool():
     return pool
 
 
+# Bound on the server for this request, independently of other Streamlit sessions.
+_record_schema = ContextVar("learner_record_schema", default=None)
+
+
+@contextmanager
+def learner_records(*, trainer=False):
+    schema = "formation_bilans" if trainer else "formation_stagiaires"
+    token = _record_schema.set(schema)
+    try:
+        yield
+    finally:
+        _record_schema.reset(token)
+
+
 @contextmanager
 def get_postgres_connection():
     started = time.perf_counter()
     with _get_postgres_pool().connection(timeout=30) as conn:
         print(f"[PERF][DB_CHECKOUT] {time.perf_counter() - started:.3f}s", flush=True)
+        schema = _record_schema.get()
+        if schema:
+            # Transaction-local settings also work with Supabase transaction pooling.
+            # Resolve the learner table explicitly to fail closed on missing migrations.
+            tables = ["learners", "quiz_attempts", "learner_answers", "session_participants", "session_answers"]
+            match = conn.execute(
+                "SELECT set_config('search_path', %s, true), has_schema_privilege(%s, 'USAGE') AND "
+                "NOT EXISTS (SELECT 1 FROM unnest(%s::text[]) t WHERE to_regclass(t) IS NULL) AS ok",
+                (schema + ",public", schema, [schema + "." + t for t in tables]),
+            ).fetchone()
+            if not match["ok"]:
+                raise RuntimeError("Le stockage privé de la formation est indisponible.")
         yield conn
 
 

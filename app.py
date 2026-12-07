@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional
 import matplotlib.pyplot as plt
 import streamlit as st
 from utils import written_ui, enrolment, enrol_ui
-from utils.db_runtime import get_setting
+from utils.db_runtime import get_setting, learner_records
 import hmac
 
 # Auto-refresh désactivé en V20.1 pour éviter les rafraîchissements permanents.
@@ -2343,7 +2343,8 @@ def login_screen() -> None:
         if enter:
             account = enrolment.account(login, code=code)
             if account:
-                st.session_state.learner = create_or_get_learner(account["name"], account["login"], account["cohort"])
+                with learner_records():
+                    st.session_state.learner = create_or_get_learner(account["name"], account["login"], account["cohort"])
                 st.session_state.enrol_revision = account["revision"]
                 st.session_state.role = "learner"
                 st.rerun()
@@ -7546,7 +7547,8 @@ if st.session_state.role == "trainer":
     if not st.session_state.get("trainer_proof") or not hmac.compare_digest(st.session_state.trainer_proof, trainer_key()):
         logout()
     _perf_started = time.perf_counter()
-    trainer_app()
+    with learner_records(trainer=True):
+        trainer_app()
     print(f"[PERF][APP_RENDER] role=trainer total={time.perf_counter() - _perf_started:.3f}s", flush=True)
 elif st.session_state.role == "learner":
     _perf_started = time.perf_counter()
@@ -7561,7 +7563,10 @@ elif st.session_state.role == "learner":
     if account:
         st.session_state.enrol_checked_at = time.monotonic()
         check_open_access(account["login"], account["revision"], account["activities"])
-    learner_app(account)
+        with learner_records():
+            learner_app(account)
+    else:
+        learner_app()
     print(f"[PERF][APP_RENDER] role=learner total={time.perf_counter() - _perf_started:.3f}s", flush=True)
 else:
     logout()

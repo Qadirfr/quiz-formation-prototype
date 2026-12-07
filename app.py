@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional
 
 import matplotlib.pyplot as plt
 import streamlit as st
+from utils import written_ui
 
 # Auto-refresh désactivé en V20.1 pour éviter les rafraîchissements permanents.
 st_autorefresh = None
@@ -700,6 +701,7 @@ def logout() -> None:
         except Exception:
             pass
 
+    written_ui.clear_private_state()
     keys_to_clear = [
         "role",
         "learner",
@@ -1737,7 +1739,7 @@ def compute_domain_summary(details: List[Dict[str, Any]]) -> Dict[str, Dict[str,
             item["manual_count"] += 1
         else:
             item["score"] += float(answer.get("score") or 0)
-            item["max_score"] += 1.0
+            item["max_score"] += float(answer.get("max_points", 1))
             if not answer.get("is_correct"):
                 item["incorrect_questions"].append(answer)
 
@@ -1779,7 +1781,7 @@ def compute_cognitive_summary(details: List[Dict[str, Any]]) -> Dict[str, Dict[s
             item["manual_count"] += 1
         else:
             item["score"] += float(answer.get("score") or 0)
-            item["max_score"] += 1.0
+            item["max_score"] += float(answer.get("max_points", 1))
 
     for item in summary.values():
         if item["max_score"]:
@@ -1871,7 +1873,7 @@ def _progress_aggregate(
             item["manual"] += 1
         else:
             item["score"] += float(row.get("score") or 0)
-            item["max_score"] += 1.0
+            item["max_score"] += float(row.get("max_points", 1))
 
     result = []
     for key, data in groups.items():
@@ -1959,7 +1961,7 @@ def render_global_progress(
         if row.get("is_correct") is not None
     )
     global_max_score = float(sum(
-        1
+        float(row.get("max_points", 1))
         for row in filtered_rows
         if row.get("is_correct") is not None
     ))
@@ -1991,8 +1993,7 @@ def render_global_progress(
         f"**Parcours :** {len(filtered_attempts)} tentative(s) sélectionnée(s)"
     )
     st.caption(
-        "Le score global est pondéré par le nombre de questions corrigées "
-        "automatiquement sur l'ensemble des tentatives sélectionnées."
+        "Le score global rapporte les points obtenus aux points possibles sur les évaluations sélectionnées."
     )
 
     st.markdown("### Visualisation des résultats")
@@ -2089,7 +2090,7 @@ def render_global_progress(
             if not rows_for_attempt:
                 continue
             score = sum(float(row.get("score") or 0) for row in rows_for_attempt)
-            pct = round((score / len(rows_for_attempt)) * 100, 1)
+            pct = round((score / sum(r.get("max_points", 1) for r in rows_for_attempt)) * 100, 1)
             domain_points.append((index, pct, attempt.get("quiz_title", "")))
 
         if domain_points:
@@ -2395,6 +2396,9 @@ def render_attempt_report(attempt: Dict[str, Any], details: List[Dict[str, Any]]
 def login_screen() -> None:
     render_v22_13_login_home_intro()
 
+    if st.query_params.get("epreuve") == "ecrit":
+        st.subheader("Examen écrit CDPO")
+        st.caption("Connecte-toi comme apprenant, puis saisis ton code personnel de copie.")
     pilot_link = st.query_params.get("pilote") == "cdpo"
     if pilot_link:
         st.subheader("CDPO Pre-assessment · Test apprenant")
@@ -3525,6 +3529,13 @@ def trainer_app() -> None:
         st.success("Connecté : formateur")
         st.button("Se déconnecter", on_click=logout, width="stretch")
 
+        space = st.radio("Espace de travail", ["Formation", "Copies à corriger"])
+
+    if space == "Copies à corriger":
+        written_ui.trainer()
+        return
+
+    with st.sidebar:
         st.header("Paramètres créateur")
         provider = st.selectbox("Moteur de génération", ["Mode demo sans IA", "Ollama local"])
 
@@ -7041,8 +7052,10 @@ def learner_app() -> None:
             "Le mode Quiz préparé est recommandé pour les examens et formations."
         )
 
-        learner_modes = ["Quiz préparé", "Banque de questions", "Session dirigée"]
+        learner_modes = ["Quiz préparé", "Banque de questions", "Session dirigée", "Examen écrit"]
         default_mode_index = 2 if st.session_state.get("active_directed_session_id") else 0
+        if st.query_params.get("epreuve") == "ecrit":
+            default_mode_index = learner_modes.index("Examen écrit")
         learner_mode = st.radio(
             "Mode d’entraînement",
             learner_modes,
@@ -7051,6 +7064,10 @@ def learner_app() -> None:
             key="learner_training_mode_v23_perf",
         )
         _learner_mode_started = time.perf_counter()
+
+        if learner_mode == "Examen écrit":
+            written_ui.learner_exam(learner)
+            return
 
         if learner_mode == "Session dirigée":
             st.markdown("### Session dirigée")
@@ -7497,6 +7514,16 @@ def learner_app() -> None:
 
         learner_email = learner.get("email", "")
         attempts = get_attempts_for_learner_email(learner_email, limit=100)
+        papers = written_ui.results_access(learner)
+        paper_by_id = {p["id"]: p for p in papers}
+        written_rows = []
+        for paper in papers:
+            summary, rows = written_ui.progress(paper)
+            summary["recommended_level"] = recommendation_from_percentage(summary["percentage"])
+            attempts.append(summary)
+            written_rows.extend(rows)
+        if papers:
+            attempts.sort(key=lambda a: str(a["created_at"]), reverse=True)
 
         st.info(
             f"Profil affiché : {learner_email or '-'} — "
@@ -7519,7 +7546,7 @@ def learner_app() -> None:
                     learner_email,
                     limit=5000,
                 )
-                render_global_progress(attempts, progress_rows)
+                render_global_progress(attempts, [*progress_rows, *written_rows])
                 print(
                     f"[PERF][LEARNER_GLOBAL_RESULTS] "
                     f"total={time.perf_counter() - _global_started:.3f}s",
@@ -7541,6 +7568,9 @@ def learner_app() -> None:
                 )
 
                 selected_attempt = attempts[selected_attempt_index]
+                if selected_attempt["id"] in paper_by_id:
+                    written_ui.report(paper_by_id[selected_attempt["id"]])
+                    return
                 details = get_attempt_answers(selected_attempt["id"])
 
                 st.success(

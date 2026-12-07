@@ -9,6 +9,9 @@ def test_trainer_can_preview_and_download_interactive_templates(monkeypatch, tmp
     monkeypatch.setenv("SQLITE_DB_PATH", str(tmp_path / "v23-test.db"))
     monkeypatch.setenv("QUIZ_TRAINER_PASSWORD", "trainer-test-only")
     monkeypatch.setenv("QUIZ_LEARNER_CODE", "LEARNER-TEST")
+    # A previous bank test may have initialized a different disposable database.
+    from utils.question_bank import init_question_bank_db
+    init_question_bank_db.cache_clear()
     app_file = Path(__file__).resolve().parents[1] / "app.py"
     at = AppTest.from_file(str(app_file), default_timeout=60)
     at.secrets = {}

@@ -10,7 +10,7 @@ import psycopg
 import streamlit as st
 import streamlit.components.v1 as components
 
-from utils import written_exam as db
+from utils import enrolment, written_exam as db
 
 EDITOR = components.declare_component(
     "written_exam_editor", path=str(Path(__file__).with_name("written_widget"))
@@ -82,19 +82,28 @@ def report(paper):
             _criteria(key)
 
 
-def learner_exam(learner):
+def learner_exam(learner, account=None):
     st.subheader("Examen écrit")
-    for exam in db.catalog():
-        st.caption(f"{exam['title']} · {exam['minutes']//60} h indicatives")
-    unlocked = _access(learner)
-    if not unlocked:
-        st.info("Utilise le code de copie remis par ton formateur avec ton identifiant apprenant.")
-        return
-    by_id = {p["id"]: (p, k) for p, k in unlocked}
-    copy_id = st.selectbox(
-        "Ma copie", list(by_id), format_func=lambda i: by_id[i][0]["title"] + " · " + i[:6]
-    )
-    paper, token = by_id[copy_id]
+    if account:
+        exams = {r["slug"]: r for r in db.catalog() if "written:" + r["slug"] in account["activities"]}
+        if not exams:
+            st.info("Aucune épreuve écrite ouverte pour ta promotion.")
+            return
+        slug = st.selectbox("Mon épreuve", list(exams), format_func=lambda k: exams[k]["title"])
+        paper, token = enrolment.open_paper(account, slug)
+        copy_id = paper["id"]
+    else:
+        for exam in db.catalog():
+            st.caption(f"{exam['title']} · {exam['minutes']//60} h indicatives")
+        unlocked = _access(learner)
+        if not unlocked:
+            st.info("Utilise le code de copie remis par ton formateur avec ton identifiant apprenant.")
+            return
+        by_id = {p["id"]: (p, k) for p, k in unlocked}
+        copy_id = st.selectbox(
+            "Ma copie", list(by_id), format_func=lambda i: by_id[i][0]["title"] + " · " + i[:6]
+        )
+        paper, token = by_id[copy_id]
     st.markdown(f"### {paper['title']}")
     qs = paper["questions"]
     st.caption(
@@ -149,9 +158,9 @@ def learner_exam(learner):
         st.rerun()
 
 
-def results_access(learner):
+def results_access(learner, account=None):
     with st.expander("Copies d’examen écrit"):
-        unlocked = _access(learner, nested=True)
+        unlocked = enrolment.returned_papers(account) if account else _access(learner, nested=True)
         for paper, _ in unlocked:
             if paper["state"] == "submitted":
                 st.info(f"{paper['title']} · En attente de correction.")
@@ -217,9 +226,7 @@ def trainer():
     with st.expander("Préparer une copie pour un stagiaire"):
         with st.form("written_invite_" + slug):
             login = st.text_input("Identifiant de connexion du stagiaire")
-            st.caption(
-                "Limites de rédaction par question. Zéro autorise une réponse de longueur libre."
-            )
+            st.caption("Limites de rédaction par question. Zéro autorise une réponse de longueur libre.")
             cols = st.columns(3)
             limits = [
                 cols[i % 3].number_input(
@@ -234,8 +241,13 @@ def trainer():
             except db.ExamError as exc:
                 st.error(str(exc))
             else:
-                st.success("Code personnel à transmettre au stagiaire")
-                st.code(token, language=None)
+                if token:
+                    st.success("Code personnel à transmettre au stagiaire")
+                    st.code(token, language=None)
+                else:
+                    st.success(
+                        "Copie préparée. Le stagiaire y accède avec son invitation lorsque l’épreuve est ouverte."
+                    )
     rows = db.submissions(slug, code)
     if not rows:
         st.info("Aucune copie remise pour cette épreuve.")

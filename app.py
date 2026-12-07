@@ -12,7 +12,9 @@ from typing import Any, Dict, List, Optional
 
 import matplotlib.pyplot as plt
 import streamlit as st
-from utils import written_ui
+from utils import written_ui, enrolment, enrol_ui
+from utils.db_runtime import get_setting
+import hmac
 
 # Auto-refresh désactivé en V20.1 pour éviter les rafraîchissements permanents.
 st_autorefresh = None
@@ -594,14 +596,17 @@ def _v23_1_init_databases_once():
 
 _v23_1_init_databases_once()
 
-LEARNER_ACCESS_CODE = os.environ.get("QUIZ_LEARNER_CODE", "CIVIQUE2026")
-TRAINER_PASSWORD = os.environ.get("QUIZ_TRAINER_PASSWORD", "formateur123")
+LEARNER_ACCESS_CODE = get_setting("QUIZ_LEARNER_CODE", "CIVIQUE2026")
 
 
-def check_trainer_password(password: str) -> bool:
-    expected = hashlib.sha256(TRAINER_PASSWORD.encode("utf-8")).hexdigest()
-    provided = hashlib.sha256(password.encode("utf-8")).hexdigest()
-    return provided == expected
+def trainer_key():
+    configured = get_setting("QUIZ_TRAINER_PASSWORD")
+    if configured:
+        key = hashlib.sha256(configured.encode()).hexdigest()
+        # Previously published sample passwords cannot grant access to the roster.
+        if key not in ('ba488ebe2acfb2efdd80d910e804c7071c62ab40c621727ae9aa6aebb448d658', 'dcfe98de7bb077faf08add2459557b693c7deb629e1e08c9c6d561d816b8bff9'):
+            return key
+    return enrolment.owner_hash()
 
 
 def init_state() -> None:
@@ -625,103 +630,20 @@ def init_state() -> None:
 
 init_state()
 
+# Historic links can still point to the landing page. Identity only comes from a credential.
+for old_param in ("learner_email", "learner_name", "learner_group", "role", "session_code"):
+    if old_param in st.query_params:
+        del st.query_params[old_param]
 
 
 
-
-
-def persist_learner_url_context(session_code: str = "") -> None:
-    learner = st.session_state.get("learner")
-    if not learner:
-        return
-
-    params = {
-        "role": "learner",
-        "learner_email": learner.get("email", ""),
-        "learner_name": learner.get("name", ""),
-        "learner_group": learner.get("group_name", "") or "",
-    }
-
-    if session_code:
-        params["session_code"] = session_code
-    elif st.query_params.get("session_code"):
-        params["session_code"] = st.query_params.get("session_code")
-
-    try:
-        st.query_params.update(params)
-    except Exception:
-        pass
-
-
-def restore_learner_from_url_context() -> None:
-    if st.session_state.get("role") is not None:
-        return
-
-    try:
-        role = st.query_params.get("role")
-        email = st.query_params.get("learner_email")
-        name = st.query_params.get("learner_name") or "Apprenant"
-        group = st.query_params.get("learner_group") or ""
-        session_code = st.query_params.get("session_code") or ""
-    except Exception:
-        return
-
-    if role != "learner" or not email:
-        return
-
-    try:
-        learner = create_or_get_learner(name=name, email=email, group_name=group)
-        st.session_state.learner = learner
-        st.session_state.role = "learner"
-
-        if session_code:
-            session = get_training_session_by_code(session_code)
-            if session and session.get("status") != "closed":
-                participant = join_training_session(session["id"], learner["id"])
-                st.session_state.active_directed_session_id = session["id"]
-                st.session_state.active_directed_participant_id = participant["id"]
-    except Exception:
-        pass
-
-restore_learner_from_url_context()
 
 
 def logout() -> None:
-    """Déconnexion robuste.
-
-    Ne modifie pas learner_page_v21_4, car cette clé appartient au widget
-    st.radio de navigation apprenant. Streamlit interdit de modifier une clé
-    de widget après son instanciation dans le même run.
-    """
-    try:
-        st.query_params.clear()
-    except Exception:
-        try:
-            st.experimental_set_query_params()
-        except Exception:
-            pass
-
-    written_ui.clear_private_state()
-    keys_to_clear = [
-        "role",
-        "learner",
-        "trainer_authenticated",
-        "cdpo_pilot_attempt",
-        "user_role",
-        "active_attempt_id",
-        "active_quiz_for_test",
-        "last_completed_attempt_id",
-        "active_directed_session_id",
-        "active_directed_participant_id",
-    ]
-
-    for key in keys_to_clear:
-        try:
-            st.session_state[key] = None
-        except Exception:
-            pass
-
+    st.query_params.clear()
+    st.session_state.clear()
     st.rerun()
+
 
 def normalize_text(value: Any) -> str:
     text = "" if value is None else str(value)
@@ -2414,28 +2336,32 @@ def login_screen() -> None:
 
     with col_learner:
         st.subheader("Accès apprenant")
-        st.info("L’apprenant ne voit que son espace de test et ses propres résultats.")
-
-        learner_name = st.text_input("Nom / prénom", key="login_learner_name")
-        learner_email = st.text_input("Email ou identifiant", key="login_learner_email")
-        learner_group = st.text_input("Groupe / session", value="TEST-CDPO" if pilot_link else "", key="login_learner_group")
-        access_code = st.text_input("Code d’accès", type="password", key="login_learner_code")
-
-        if st.button("Entrer comme apprenant", type="primary", width="stretch"):
-            if not learner_name.strip() or not learner_email.strip():
-                st.warning("Renseigne le nom et l’email ou identifiant.")
-            elif access_code.strip() != LEARNER_ACCESS_CODE:
-                st.error("Code d’accès incorrect.")
-            else:
-                learner = create_or_get_learner(
-                    name=learner_name,
-                    email=learner_email,
-                    group_name=learner_group,
-                )
-                st.session_state.learner = learner
+        with st.form("learner_invitation", clear_on_submit=True):
+            login = st.text_input("Email ou identifiant", key="login_learner_email")
+            code = st.text_input("Code personnel de l’invitation", type="password", key="login_learner_code")
+            enter = st.form_submit_button("Entrer comme apprenant", type="primary")
+        if enter:
+            account = enrolment.account(login, code=code)
+            if account:
+                st.session_state.learner = create_or_get_learner(account["name"], account["login"], account["cohort"])
+                st.session_state.enrol_revision = account["revision"]
                 st.session_state.role = "learner"
-                persist_learner_url_context()
                 st.rerun()
+            else:
+                st.error("Accès indisponible. Vérifie ton identifiant et ton code auprès du formateur.")
+        with st.expander("Accès d’essai · compte pilote", expanded=pilot_link):
+            st.caption("Compte de démonstration test-ecrit-02. Utilise le code d’accès apprenant habituel du pilote.")
+            with st.form("pilot_login", clear_on_submit=True):
+                shared = st.text_input("Code d’accès au pilote", type="password")
+                test = st.form_submit_button("Entrer dans le pilote")
+            if test:
+                if LEARNER_ACCESS_CODE and hmac.compare_digest(shared.strip().encode(), LEARNER_ACCESS_CODE.encode()):
+                    st.session_state.learner = create_or_get_learner("Pilote", enrolment.PILOT, "TEST-CDPO")
+                    st.session_state.pilot_authenticated = True
+                    st.session_state.role = "learner"
+                    st.rerun()
+                else:
+                    st.error("Code d’accès au pilote incorrect.")
 
     with col_trainer:
         st.subheader("Accès formateur")
@@ -2444,19 +2370,13 @@ def login_screen() -> None:
         trainer_password = st.text_input("Mot de passe formateur", type="password", key="login_trainer_password")
 
         if st.button("Entrer comme formateur", width="stretch"):
-            if check_trainer_password(trainer_password):
+            proof = hashlib.sha256(trainer_password.encode()).hexdigest()
+            if trainer_password and hmac.compare_digest(proof, trainer_key()):
+                st.session_state.trainer_proof = proof
                 st.session_state.role = "trainer"
                 st.rerun()
             else:
                 st.error("Mot de passe formateur incorrect.")
-
-    st.markdown("---")
-    st.warning(
-        "Prototype local : cette séparation masque les espaces dans l’interface. "
-        "Ce n’est pas encore une authentification web sécurisée de production."
-    )
-    st.caption("Code apprenant par défaut : CIVIQUE2026 | Mot de passe formateur par défaut : formateur123")
-
 
 def render_analysis(analysis: Dict[str, Any]) -> None:
     if not analysis:
@@ -3529,7 +3449,11 @@ def trainer_app() -> None:
         st.success("Connecté : formateur")
         st.button("Se déconnecter", on_click=logout, width="stretch")
 
-        space = st.radio("Espace de travail", ["Formation", "Copies à corriger"])
+        space = st.radio("Espace de travail", ["Formation", "Mes stagiaires", "Copies à corriger"])
+
+    if space == "Mes stagiaires":
+        enrol_ui.trainer()
+        return
 
     if space == "Copies à corriger":
         written_ui.trainer()
@@ -6905,14 +6829,7 @@ Pour une image, renseigne `media_url`, puis éventuellement `media_caption` et `
 
     with tab_settings:
         st.subheader("Paramètres d’accès")
-        st.write("Ces valeurs peuvent être changées par variables d’environnement avant de lancer Streamlit.")
-        st.code(
-            '$env:QUIZ_LEARNER_CODE="MONCODE2026"\n'
-            '$env:QUIZ_TRAINER_PASSWORD="MonMotDePasseFort"\n'
-            'streamlit run app.py',
-            language="powershell",
-        )
-        st.warning("Après modification, relance l’application.")
+        st.write("Gère les invitations individuelles et le calendrier dans « Mes stagiaires ».")
 
 
 def render_cdpo_pilot(learner):
@@ -6963,7 +6880,18 @@ def render_cdpo_pilot(learner):
     return True
 
 
-def learner_app() -> None:
+@st.fragment(run_every="30s")
+def check_open_access(login, revision, activities):
+    # A full page run has already checked access. Only poll when the page is idle.
+    if time.monotonic() - st.session_state.get("enrol_checked_at", 0) < 20:
+        return
+    fresh = enrolment.account(login, revision=revision)
+    st.session_state.enrol_checked_at = time.monotonic()
+    if not fresh or fresh["activities"] != activities:
+        st.rerun(scope="app")
+
+
+def learner_app(account=None) -> None:
     learner = st.session_state.learner
     learner_name = (
         learner.get("name")
@@ -7045,6 +6973,10 @@ def learner_app() -> None:
             logout()
 
 
+    if learner_page == "Passer un quiz / s’entraîner" and account and not account["activities"]:
+        st.info(f"Les épreuves sont fermées. Tu peux consulter tes résultats jusqu’au {account['results_until']}.")
+        learner_page = "Mes résultats et restitutions"
+
     if learner_page == "Passer un quiz / s’entraîner":
         st.subheader("Choisir et passer un quiz")
         st.caption(
@@ -7053,9 +6985,21 @@ def learner_app() -> None:
         )
 
         learner_modes = ["Quiz préparé", "Banque de questions", "Session dirigée", "Examen écrit"]
-        default_mode_index = 2 if st.session_state.get("active_directed_session_id") else 0
-        if st.query_params.get("epreuve") == "ecrit":
-            default_mode_index = learner_modes.index("Examen écrit")
+        if account:
+            activities = account["activities"]
+            available = {
+                "Quiz préparé": "pre" in activities or any(k.startswith("quiz:") for k in activities),
+                "Session dirigée": any(k.startswith("session:") for k in activities),
+                "Banque de questions": "bank" in activities,
+                "Examen écrit": any(k.startswith("written:") for k in activities),
+            }
+            learner_modes = [m for m in learner_modes if available[m]]
+        else:
+            learner_modes = ["Quiz préparé", "Examen écrit"]
+        preferred = "Examen écrit" if st.query_params.get("epreuve") == "ecrit" else "Quiz préparé"
+        default_mode_index = learner_modes.index(preferred) if preferred in learner_modes else 0
+        if st.session_state.get("learner_training_mode_v23_perf") not in learner_modes:
+            st.session_state.pop("learner_training_mode_v23_perf", None)
         learner_mode = st.radio(
             "Mode d’entraînement",
             learner_modes,
@@ -7066,35 +7010,31 @@ def learner_app() -> None:
         _learner_mode_started = time.perf_counter()
 
         if learner_mode == "Examen écrit":
-            written_ui.learner_exam(learner)
+            written_ui.learner_exam(learner, account)
             return
 
         if learner_mode == "Session dirigée":
             st.markdown("### Session dirigée")
             st.caption("Utilise ce mode si le formateur pilote les questions en direct.")
 
-            session_code_input = st.text_input(
-                "Code session",
-                key="learner_directed_session_code",
-            ).upper()
-
-            if st.button("Rejoindre la session", type="primary", width="stretch"):
-                session = get_training_session_by_code(session_code_input)
+            sessions = [r for r in list_training_sessions() if f"session:{r['id']}" in account["activities"]]
+            selected_session = st.selectbox("Session de ta promotion", sessions, format_func=lambda r:r["title"])
+            if st.button("Rejoindre la session", type="primary", width="stretch", disabled=not selected_session):
+                session = get_training_session(selected_session["id"])
                 if not session:
-                    st.error("Session introuvable. Vérifie le code communiqué par le formateur.")
+                    st.error("Session introuvable.")
                 elif session["status"] == "closed":
                     st.warning("Cette session est clôturée.")
                 else:
                     participant = join_training_session(session["id"], learner["id"])
                     st.session_state.active_directed_session_id = session["id"]
                     st.session_state.active_directed_participant_id = participant["id"]
-                    persist_learner_url_context(session.get("access_code", ""))
                     st.success(f"Session rejointe : {session['title']}")
 
             active_session_id = st.session_state.get("active_directed_session_id")
             active_participant_id = st.session_state.get("active_directed_participant_id")
 
-            if active_session_id and active_participant_id:
+            if active_session_id and active_participant_id and f"session:{active_session_id}" in account["activities"]:
                 st.caption(
                     "Session dirigée : l’actualisation automatique est désactivée "
                     "pour éviter de couper la saisie."
@@ -7339,6 +7279,7 @@ def learner_app() -> None:
                         quiz_id=None,
                         quiz_title=title,
                     )
+                    st.session_state.attempt_activity = "bank"
                     st.session_state.active_attempt_id = attempt_id
                     st.session_state.active_quiz_for_test = active_quiz
                     st.session_state.last_completed_attempt_id = None
@@ -7348,14 +7289,16 @@ def learner_app() -> None:
 
         else:
             st.markdown("### Quiz préparé")
-            if str(learner_group).strip().casefold() == cdpo.PILOT_GROUP and render_cdpo_pilot(learner):
+            if (not account or "pre" in account["activities"]) and render_cdpo_pilot(learner):
                 return
             st.caption(
                 "Choisis un quiz déjà préparé par le formateur. "
                 "Ce mode évite de charger la banque de questions et les sessions en direct."
             )
 
-            saved_quizzes = list_saved_quizzes()
+            if not account:
+                return
+            saved_quizzes = [r for r in list_saved_quizzes() if f"quiz:{r['id']}" in account["activities"]]
             if not saved_quizzes:
                 st.warning("Aucun quiz disponible pour le moment.")
             else:
@@ -7379,8 +7322,7 @@ def learner_app() -> None:
                     loaded_quiz = load_quiz(selected["id"])
                     if loaded_quiz is None:
                         st.error("Quiz introuvable.")
-                    elif (str(learner_group).strip().casefold() == cdpo.PILOT_GROUP
-                          and cdpo.is_prepared_pilot(loaded_quiz)):
+                    elif ("pre" in account["activities"] and cdpo.is_prepared_pilot(loaded_quiz)):
                         st.session_state.cdpo_pilot_attempt = start_or_resume_learner_attempt(learner["id"], cdpo.TITLE)
                         st.rerun()
                     else:
@@ -7389,6 +7331,7 @@ def learner_app() -> None:
                             quiz_id=selected["id"],
                             quiz_title=selected["title"],
                         )
+                        st.session_state.attempt_activity = f"quiz:{selected['id']}"
                         st.session_state.active_attempt_id = attempt_id
                         st.session_state.active_quiz_for_test = loaded_quiz
                         st.session_state.last_completed_attempt_id = None
@@ -7397,7 +7340,7 @@ def learner_app() -> None:
         active_quiz = st.session_state.active_quiz_for_test
         attempt_id = st.session_state.active_attempt_id
 
-        if active_quiz and attempt_id:
+        if active_quiz and attempt_id and account and st.session_state.get("attempt_activity") in account["activities"]:
             st.markdown("---")
             st.markdown(f"## Quiz en cours : {active_quiz.get('quiz_title', 'Quiz')}")
             questions = active_quiz.get("questions", [])
@@ -7514,7 +7457,7 @@ def learner_app() -> None:
 
         learner_email = learner.get("email", "")
         attempts = get_attempts_for_learner_email(learner_email, limit=100)
-        papers = written_ui.results_access(learner)
+        papers = written_ui.results_access(learner, account)
         paper_by_id = {p["id"]: p for p in papers}
         written_rows = []
         for paper in papers:
@@ -7600,12 +7543,25 @@ if st.session_state.role is None:
     st.stop()
 
 if st.session_state.role == "trainer":
+    if not st.session_state.get("trainer_proof") or not hmac.compare_digest(st.session_state.trainer_proof, trainer_key()):
+        logout()
     _perf_started = time.perf_counter()
     trainer_app()
     print(f"[PERF][APP_RENDER] role=trainer total={time.perf_counter() - _perf_started:.3f}s", flush=True)
 elif st.session_state.role == "learner":
     _perf_started = time.perf_counter()
-    learner_app()
+    identity = st.session_state.get("learner") or {}
+    account = None
+    if st.session_state.get("enrol_revision"):
+        account = enrolment.account(identity.get("email",""), revision=st.session_state.enrol_revision)
+        if not account:
+            logout()
+    elif not (st.session_state.get("pilot_authenticated") and identity.get("email") == enrolment.PILOT):
+        logout()
+    if account:
+        st.session_state.enrol_checked_at = time.monotonic()
+        check_open_access(account["login"], account["revision"], account["activities"])
+    learner_app(account)
     print(f"[PERF][APP_RENDER] role=learner total={time.perf_counter() - _perf_started:.3f}s", flush=True)
 else:
     logout()

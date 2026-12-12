@@ -1,0 +1,1725 @@
+diff --git a/.github/workflows/v24-interactive-tests.yml b/.github/workflows/v24-interactive-tests.yml
+index 7dacaa8..044f2f6 100644
+--- a/.github/workflows/v24-interactive-tests.yml
++++ b/.github/workflows/v24-interactive-tests.yml
+@@ -20,8 +20,8 @@ jobs:
+         run: pip install pytest -r requirements.txt
+       - name: Verify syntax of modified modules
+         run: python -m compileall -q app.py interactive_demo_app.py utils/interactive_activities.py utils/interactive_templates.py utils/table_import.py utils/interactive_lot2.py utils/interactive_scenarios.py utils/scenario_templates.py utils/visual_hotspots.py utils/visual_templates.py
+-      - name: Run V24 regression tests (no database)
+-        run: python -m pytest -q tests/test_interactive_activities.py tests/test_interactive_app_wiring.py tests/test_interactive_bulk_templates.py tests/test_interactive_demo_app.py tests/test_interactive_v23_smoke.py tests/test_interactive_lot2.py tests/test_interactive_bank_roundtrip.py tests/test_interactive_scenarios.py tests/test_scenario_v23_integration.py tests/test_visual_hotspots.py tests/test_visual_templates.py tests/test_visual_v23_integration.py tests/test_cdpo_preassessment.py tests/test_question_presentation.py tests/test_written_exam.py tests/test_enrolment.py
++      - name: Run the application tests on SQLite
++        run: python -m pytest -q tests
+ 
+   private-learner-records:
+     runs-on: ubuntu-latest
+@@ -41,6 +41,6 @@ jobs:
+         with:
+           python-version: '3.11'
+       - run: pip install pytest -r requirements.txt
+-      - run: python -m pytest -q tests/test_enrolment_postgres.py tests/test_question_presentation.py
++      - run: python -m pytest -q tests/test_enrolment_postgres.py tests/test_question_presentation.py tests/test_session_bank_presentation.py tests/test_session_presentation.py tests/test_cohort_quiz.py
+         env:
+           QUIZ_ACCESS_TEST_DSN: postgresql://postgres@127.0.0.1:5432/quiz_access_ci
+diff --git a/app.py b/app.py
+index 85fa77e..6195615 100644
+--- a/app.py
++++ b/app.py
+@@ -67,6 +67,7 @@ from utils.export_utils import quiz_to_csv_bytes, quiz_to_json_bytes, quiz_to_ma
+ from utils.file_reader import clean_training_text, read_uploaded_file
+ from utils import cdpo_preassessment as cdpo
+ from utils.quiz_presentation import render_presentation_image
++from utils.quiz_editor_ui import open_question_editor, render_editor
+ from utils.learner_db import (
+     get_learner_attempt,
+     start_or_resume_learner_attempt,
+@@ -3041,22 +3042,23 @@ def render_test_question(
+ def render_session_question(
+     question: Dict[str, Any],
+     index: int,
+-    session_id: int,
++    session_id: int | str,
+     participant_id: Optional[int] = None,
+ ) -> Any:
+     qtype = question.get("type", "")
+     st.markdown(f"### Question {index}")
+-    render_question_context_and_media(question)
+-    if is_point_allocation_question(question) or is_priority_ranking_question(question):
+-        st.markdown(structured_activity_prompt_text(question))
+-    elif is_fill_blank_question(question):
+-        st.markdown(fill_blank_prompt_text(question))
+-    elif is_self_assessment_question(question):
+-        st.markdown(self_assessment_prompt_text(question))
+-    elif is_ordering_question(question):
+-        st.markdown(ordering_prompt_text(question))
+-    else:
+-        st.markdown(question.get("question", ""))
++    with st.container(key=f"quiz_text_session_{session_id}_{index}"):
++        render_question_context_and_media(question)
++        if is_point_allocation_question(question) or is_priority_ranking_question(question):
++            st.markdown(structured_activity_prompt_text(question))
++        elif is_fill_blank_question(question):
++            st.markdown(fill_blank_prompt_text(question))
++        elif is_self_assessment_question(question):
++            st.markdown(self_assessment_prompt_text(question))
++        elif is_ordering_question(question):
++            st.markdown(ordering_prompt_text(question))
++        else:
++            st.markdown(question.get("question", ""))
+ 
+     options = question.get("options") or []
+     pairs = question.get("pairs") or []
+@@ -3277,18 +3279,25 @@ def render_session_question(
+     return st.text_input("Ta réponse", key=f"{prefix}_generic_answer")
+ 
+ 
++def render_directed_question_preview(question, index, *, preview_key):
++    return render_session_question(question, index, session_id=preview_key)
++
++
+ def render_session_correction(answer: Dict[str, Any], question: Dict[str, Any]) -> None:
+     if not answer:
+         return
+ 
++    explanation = answer.get("correct_feedback") or question.get(
++        "_session_original_explanation", question.get("explanation", "")
++    )
+     if answer.get("is_correct") is True:
+-        st.success(answer.get("correct_feedback") or question.get("explanation", "") or "Bonne réponse.")
++        st.success(explanation or "Bonne réponse.")
+     elif answer.get("is_correct") is False:
+         st.error(answer.get("selected_feedback") or "La réponse choisie n'est pas correcte.")
+-        st.info(answer.get("correct_feedback") or question.get("explanation", "") or "Correction indisponible.")
++        st.info(explanation or "Correction indisponible.")
+     else:
+         st.warning(answer.get("selected_feedback") or "Réponse enregistrée, à corriger manuellement.")
+-        st.info(answer.get("correct_feedback") or question.get("explanation", "") or "Correction indisponible.")
++        st.info(explanation or "Correction indisponible.")
+     if question.get("type") == "image_hotspots":
+         raw_answer = answer.get("user_answer_json") or answer.get("user_answer") or {}
+         selected_points = (
+@@ -3465,7 +3474,7 @@ def trainer_app() -> None:
+         space = st.radio("Espace de travail", ["Formation", "Mes stagiaires", "Copies à corriger"])
+ 
+     if space == "Mes stagiaires":
+-        enrol_ui.trainer()
++        enrol_ui.trainer(render_test_question)
+         return
+ 
+     if space == "Copies à corriger":
+@@ -4775,6 +4784,9 @@ Pour une image, renseigne `media_url`, puis éventuellement `media_caption` et `
+ 
+             questions = quiz.get("questions", [])
+             st.markdown(f"### Aperçu des questions ({len(questions)} au total)")
++            saved_id = st.session_state.last_saved_id
++            if saved_id:
++                render_editor(saved_id, render_test_question, entry="creator")
+             st.info(
+                 "Pour éviter de ralentir l'application, seules les premières questions sont affichées. "
+                 "Le quiz complet est bien enregistré et utilisable côté apprenant."
+@@ -4796,6 +4808,10 @@ Pour une image, renseigne `media_url`, puis éventuellement `media_caption` et `
+             else:
+                 for index, question in enumerate(questions[:preview_count], start=1):
+                     render_creator_question(question, index)
++                    if saved_id:
++                        st.button(f"Modifier la question {index}", key=f"edit_creator_{saved_id}_{index}",
++                                  on_click=open_question_editor, args=(saved_id,),
++                                  kwargs={"entry": "creator", "index": index - 1})
+ 
+                 if len(questions) > preview_count:
+                     st.caption(
+@@ -4849,7 +4865,6 @@ Pour une image, renseigne `media_url`, puis éventuellement `media_caption` et `
+             )
+             selected = saved_quizzes[selected_index]
+ 
+-            from utils.quiz_editor_ui import render_editor
+             render_editor(selected["id"], render_test_question)
+ 
+             col_load, col_delete = st.columns(2)
+@@ -6616,6 +6631,7 @@ Pour une image, renseigne `media_url`, puis éventuellement `media_caption` et `
+                     mode="random",
+                 )
+                 st.session_state.quiz = new_quiz
++                st.session_state.last_saved_id = None
+                 if auto_save_bank_quiz:
+                     saved_id = save_quiz(
+                         quiz=new_quiz,
+@@ -6733,6 +6749,8 @@ Pour une image, renseigne `media_url`, puis éventuellement `media_caption` et `
+                         mode="directed",
+                         source=source_label,
+                     )
++                    st.session_state["trainer_session_review_id"] = session_id
++                    open_question_editor(session_id, kind="session", entry="sessions")
+                     st.success(f"Session créée. ID : {session_id} | Code : {session_code}")
+                     st.info("Communique ce code aux apprenants, puis clique sur Ouvrir dans le pilotage ci-dessous.")
+                 except Exception as exc:
+@@ -6745,14 +6763,15 @@ Pour une image, renseigne `media_url`, puis éventuellement `media_caption` et `
+         if not sessions:
+             st.info("Aucune session créée pour le moment.")
+         else:
+-            session_labels = [f"#{row['id']} | {row['access_code']} | {row['title']} | {row['status']}" for row in sessions]
+-            selected_session_index = st.selectbox(
+-                "Session",
+-                options=list(range(len(sessions))),
+-                format_func=lambda i: session_labels[i],
+-                key="trainer_session_select",
++            session_labels = {
++                row["id"]: f"#{row['id']} | {row['access_code']} | {row['title']} | {row['status']}"
++                for row in sessions
++            }
++            selected_session_id = st.selectbox(
++                "Session", options=list(session_labels), format_func=session_labels.get,
++                key="trainer_session_review_id",
+             )
+-            session = get_training_session(sessions[selected_session_index]["id"])
++            session = get_training_session(selected_session_id)
+ 
+             if not session:
+                 st.error("Session introuvable.")
+@@ -6768,6 +6787,9 @@ Pour une image, renseigne `media_url`, puis éventuellement `media_caption` et `
+                 col_meta3.metric("Code", session["access_code"])
+                 col_meta4.metric("Correction", "Visible" if session["show_correction"] else "Masquée")
+ 
++                render_editor(session["id"], render_directed_question_preview,
++                              kind="session", entry="sessions")
++
+                 control_cols = st.columns(6)
+                 with control_cols[0]:
+                     if st.button("Ouvrir", width="stretch"):
+@@ -6848,10 +6870,11 @@ Pour une image, renseigne `media_url`, puis éventuellement `media_caption` et `
+         st.write("Gère les invitations individuelles et le calendrier dans « Mes stagiaires ».")
+ 
+ 
+-def render_cdpo_pilot(learner):
++def render_cdpo_pilot(learner, cohort=None, activity="pre"):
+     import streamlit.components.v1 as components
+ 
+     attempt_id = st.session_state.get("cdpo_pilot_attempt")
++    title = st.session_state.get("cdpo_attempt_title", cdpo.TITLE) if attempt_id else cdpo.TITLE
+     source = None
+     if not attempt_id:
+         if not st.button("Tester le pré-assessment CDPO", type="primary", key="start_cdpo"):
+@@ -6863,9 +6886,11 @@ def render_cdpo_pilot(learner):
+             return True
+         attempt_id = start_or_resume_learner_attempt(learner["id"], cdpo.TITLE)
+         st.session_state.cdpo_pilot_attempt = attempt_id
++        st.session_state.cdpo_attempt_title = title
++        st.session_state.cdpo_attempt_activity = activity
+ 
+     attempt = get_learner_attempt(attempt_id, learner["id"])
+-    if not attempt or attempt["quiz_title"] != cdpo.TITLE:
++    if not attempt or attempt["quiz_title"] != title:
+         st.session_state.pop("cdpo_pilot_attempt", None)
+         st.rerun()
+     if attempt["finished_at"]:
+@@ -6879,7 +6904,14 @@ def render_cdpo_pilot(learner):
+     pinned = st.session_state.get("cdpo_attempt_questions")
+     if not pinned or pinned[0] != attempt_id:
+         try:
+-            items = cdpo.questions(started_at=attempt["started_at"], source=source)
++            if cohort:
++                from utils import cohort_quiz
++                quiz = cohort_quiz.load(cohort, activity, started_at=attempt["started_at"], source=source)
++                items = cdpo.from_prepared_quiz(quiz) if quiz else None
++                if not items:
++                    raise cdpo.PilotUnavailable("Ce pré-assessment est indisponible.")
++            else:
++                items = cdpo.questions(started_at=attempt["started_at"], source=source)
+         except cdpo.PilotUnavailable as exc:
+             st.info(str(exc))
+             return True
+@@ -6894,7 +6926,7 @@ def render_cdpo_pilot(learner):
+             if not isinstance(submission, dict) or submission.get("attempt_id") != attempt_id:
+                 raise ValueError("Vérifie que la tentative ouverte est la bonne.")
+             results = cdpo.grade(submission.get("answers"), items)
+-            submit_graded_attempt(attempt_id, learner["id"], cdpo.TITLE, results,
++            submit_graded_attempt(attempt_id, learner["id"], title, results,
+                                   recommendation_from_percentage)
+         except ValueError as exc:
+             st.error(str(exc))
+@@ -7316,8 +7348,13 @@ def learner_app(account=None) -> None:
+ 
+         else:
+             st.markdown("### Quiz préparé")
+-            if (not account or "pre" in account["activities"]) and render_cdpo_pilot(learner):
+-                return
++            pilot_activity = st.session_state.get("cdpo_attempt_activity", "pre") if st.session_state.get("cdpo_pilot_attempt") else "pre"
++            if account and pilot_activity not in account["activities"]:
++                st.session_state.pop("cdpo_pilot_attempt", None)
++                pilot_activity = "pre"
++            if not account or pilot_activity in account["activities"]:
++                if render_cdpo_pilot(learner, account["cohort"] if account else None, pilot_activity):
++                    return
+             st.caption(
+                 "Choisis un quiz déjà préparé par le formateur. "
+                 "Ce mode évite de charger la banque de questions et les sessions en direct."
+@@ -7346,11 +7383,17 @@ def learner_app(account=None) -> None:
+                 selected = saved_quizzes[selected_index]
+ 
+                 if st.button("Démarrer ce quiz", type="primary", width="stretch"):
+-                    loaded_quiz = load_quiz(selected["id"])
++                    from utils import cohort_quiz
++                    activity = f"quiz:{selected['id']}"
++                    loaded_quiz = cohort_quiz.load(account["cohort"], activity)
+                     if loaded_quiz is None:
+                         st.error("Quiz introuvable.")
+-                    elif ("pre" in account["activities"] and cdpo.is_prepared_pilot(loaded_quiz)):
+-                        st.session_state.cdpo_pilot_attempt = start_or_resume_learner_attempt(learner["id"], cdpo.TITLE)
++                    elif cdpo.is_prepared_pilot(loaded_quiz):
++                        canonical_id = cdpo.prepared_source().get("_saved_quiz_id")
++                        title = cdpo.TITLE if selected["id"] == canonical_id else f"{selected['title']} (n° {selected['id']})"
++                        st.session_state.cdpo_attempt_title = title
++                        st.session_state.cdpo_attempt_activity = activity
++                        st.session_state.cdpo_pilot_attempt = start_or_resume_learner_attempt(learner["id"], title)
+                         st.rerun()
+                     else:
+                         attempt_id = start_attempt(
+diff --git a/deployment/cohort_quiz_edits.sql b/deployment/cohort_quiz_edits.sql
+new file mode 100644
+index 0000000..b7815a7
+--- /dev/null
++++ b/deployment/cohort_quiz_edits.sql
+@@ -0,0 +1,6 @@
++BEGIN;
++SET LOCAL search_path TO formation_ecrite,pg_catalog;
++\ir ../utils/cohort_quiz_schema.sql
++REVOKE ALL ON cohort_quiz_edits FROM PUBLIC,anon,authenticated;
++ALTER TABLE cohort_quiz_edits ENABLE ROW LEVEL SECURITY;
++COMMIT;
+diff --git a/deployment/learner_access.sql b/deployment/learner_access.sql
+index 5382866..97f2675 100644
+--- a/deployment/learner_access.sql
++++ b/deployment/learner_access.sql
+@@ -3,7 +3,9 @@ BEGIN;
+ CREATE SCHEMA IF NOT EXISTS formation_ecrite;
+ SET LOCAL search_path TO formation_ecrite,pg_catalog;
+ \ir ../utils/enrol_schema.sql
+-REVOKE ALL ON enrol_cohorts,enrol_accounts,enrol_owner FROM PUBLIC,anon,authenticated;
++\ir ../utils/cohort_quiz_schema.sql
++REVOKE ALL ON enrol_cohorts,enrol_accounts,enrol_owner,cohort_quiz_edits FROM PUBLIC,anon,authenticated;
++ALTER TABLE cohort_quiz_edits ENABLE ROW LEVEL SECURITY;
+ ALTER TABLE enrol_cohorts ENABLE ROW LEVEL SECURITY;
+ ALTER TABLE enrol_accounts ENABLE ROW LEVEL SECURITY;
+ ALTER TABLE enrol_owner ENABLE ROW LEVEL SECURITY;
+diff --git a/tests/test_cohort_quiz.py b/tests/test_cohort_quiz.py
+new file mode 100644
+index 0000000..4453726
+--- /dev/null
++++ b/tests/test_cohort_quiz.py
+@@ -0,0 +1,65 @@
++from datetime import datetime, timezone
++import os
++import pytest
++from utils import cdpo_preassessment as cdpo, cohort_quiz, database, enrolment, question_bank
++
++
++@pytest.fixture
++def cohorts(tmp_path, monkeypatch):
++    dsn = os.getenv('QUIZ_ACCESS_TEST_DSN')
++    if dsn:
++        monkeypatch.setenv('APP_DATABASE_MODE', 'postgres')
++        monkeypatch.setenv('DATABASE_URL', dsn)
++        with database.get_connection() as conn:
++            assert conn.execute('select current_database() as name').fetchone()['name'] == 'quiz_access_ci'
++    else:
++        monkeypatch.setenv('APP_DATABASE_MODE', 'sqlite')
++        monkeypatch.setenv('SQLITE_DB_PATH', str(tmp_path / 'cohorts.sqlite'))
++    database.init_quiz_history_db.cache_clear()
++    question_bank.init_question_bank_db.cache_clear()
++    today = enrolment.today()
++    a, b = 'Session A '+tmp_path.name, 'Session B '+tmp_path.name
++    enrolment.cohort_settings(a, today, today, today, [])
++    enrolment.cohort_settings(b, today, today, today, [])
++    yield a, b
++    database.init_quiz_history_db.cache_clear()
++    question_bank.init_question_bank_db.cache_clear()
++
++
++def test_cohort_edits_do_not_change_templates_or_other_promotions(cohorts):
++    a, b = cohorts
++    original = {'question':'Objet à qualifier ?', 'explanation':'Le contexte compte.',
++                'options':['Choix A', 'Choix B'], 'type':'single_choice', 'correct_answer':'A'}
++    i = database.save_quiz({'questions':[original]}, title='Domaine 2')
++    activity = f'quiz:{i}'
++    revised = {**original, 'question':'Cas de la session A.\n\nQuel est le risque ?'}
++    assert cohort_quiz.save(a, activity, 0, original, revised)
++    assert not cohort_quiz.save(a, activity, 0, original, {**original,'question':'Concurrent'})
++    private = cohort_quiz.load(a, activity)['questions'][0]
++    assert private['question'] == revised['question']
++    assert cohort_quiz.load(b, activity)['questions'][0] == original
++    assert database.load_quiz(i)['questions'][0] == original
++    assert cohort_quiz.save(a, activity, 0, private, private, also_bank=True)
++    fresh = cohort_quiz.load(a, activity)['questions'][0]
++    assert fresh['_bank_id']
++    with database.get_connection(catalog=True) as conn:
++        mark = '%s' if database._pg() else '?'
++        row = conn.execute(f'SELECT question_text FROM question_bank WHERE id={mark}', (fresh['_bank_id'],)).fetchone()
++        assert row['question_text'] == revised['question']
++
++
++def test_cohort_pilot_alias_and_attempt_time(cohorts):
++    a, b = cohorts
++    quiz = {'questions':[{'case_id':c, 'question':'Avant', 'explanation':'Corrigé'} for c in cdpo.CASE_IDS]}
++    i = database.save_quiz(quiz, title='Pilot test')
++    activity = f'quiz:{i}'
++    before = datetime.now(timezone.utc)
++    original = quiz['questions'][0]
++    draft = {**original, 'question':'Texte de cette promotion'}
++    assert cohort_quiz.save(a, 'pre', 0, original, draft)
++    assert cohort_quiz.load(a, activity)['questions'][0]['question'] == draft['question']
++    assert cohort_quiz.load(a, 'pre', started_at=before)['questions'][0]['question'] == 'Avant'
++    assert cohort_quiz.load(b, activity)['questions'][0]['question'] == 'Avant'
++    assert database.save_question_presentation(i, 1, quiz['questions'][1], {**quiz['questions'][1],'explanation':'Corrigé ultérieur'})
++    assert cohort_quiz.load(a, 'pre', started_at=before)['questions'][1]['explanation'] == 'Corrigé'
++    assert cohort_quiz.load(b, 'pre')['questions'][1]['explanation'] == 'Corrigé ultérieur'
+diff --git a/tests/test_enrolment_postgres.py b/tests/test_enrolment_postgres.py
+index 4c6bce5..bdeb185 100644
+--- a/tests/test_enrolment_postgres.py
++++ b/tests/test_enrolment_postgres.py
+@@ -36,6 +36,7 @@ def test_new_records_are_private_and_trainer_reports_include_legacy(monkeypatch)
+             (root / "deployment/learner_access.sql")
+             .read_text()
+             .replace(r"\ir ../utils/enrol_schema.sql", (root / "utils/enrol_schema.sql").read_text())
++            .replace(r"\ir ../utils/cohort_quiz_schema.sql", (root / "utils/cohort_quiz_schema.sql").read_text())
+         )
+         conn.execute(migration)
+     # A worker can serve either role immediately after a restart. Its first
+diff --git a/tests/test_interactive_v23_smoke.py b/tests/test_interactive_v23_smoke.py
+index 7cbb9da..2d7195f 100644
+--- a/tests/test_interactive_v23_smoke.py
++++ b/tests/test_interactive_v23_smoke.py
+@@ -1,17 +1,25 @@
+ """Smoke-test the actual V23 trainer interface with a disposable SQLite database."""
+ 
+ from pathlib import Path
++
++import pytest
+ from streamlit.testing.v1 import AppTest
+ 
+ 
+-def test_trainer_can_preview_and_download_interactive_templates(monkeypatch, tmp_path):
++@pytest.fixture
++def trainer_app(monkeypatch, tmp_path):
+     monkeypatch.setenv("APP_DATABASE_MODE", "sqlite")
+     monkeypatch.setenv("SQLITE_DB_PATH", str(tmp_path / "v23-test.db"))
+     monkeypatch.setenv("QUIZ_TRAINER_PASSWORD", "trainer-test-only")
+     monkeypatch.setenv("QUIZ_LEARNER_CODE", "LEARNER-TEST")
+-    # A previous bank test may have initialized a different disposable database.
++    from utils.database import init_quiz_history_db
++    from utils.learner_db import init_learner_db
+     from utils.question_bank import init_question_bank_db
+-    init_question_bank_db.cache_clear()
++    from utils.session_db import init_session_db
++    inits = (init_quiz_history_db, init_learner_db, init_question_bank_db, init_session_db)
++    for init in inits:
++        init.cache_clear()
++        init()
+     app_file = Path(__file__).resolve().parents[1] / "app.py"
+     at = AppTest.from_file(str(app_file), default_timeout=60)
+     at.secrets = {}
+@@ -23,4 +31,33 @@ def test_trainer_can_preview_and_download_interactive_templates(monkeypatch, tmp
+     enter.click().run()
+     assert not at.exception, [e.message for e in at.exception]
+     assert any(t.value == "Espace formateur" for t in at.title)
++    yield at
++    for init in inits:
++        init.cache_clear()
++
++
++def test_trainer_can_preview_and_download_interactive_templates(trainer_app):
++    at = trainer_app
+     assert any("Modèles d\u0027import des exercices interactifs" in m.value for m in at.markdown)
++
++
++def test_create_session_opens_preview_with_local_edit_by_default(trainer_app):
++    from utils import database, session_db
++
++    at = trainer_app
++    title = "Quiz de positionnement"
++    question = {"type": "single_choice", "question": "Consigne source", "options": ["A", "B"],
++                "correct_answer": "A", "explanation": "Explication"}
++    quiz_id = database.save_quiz({"quiz_title": title, "questions": [question]}, title=title)
++    at.run()
++    next(button for button in at.button if button.label == "Créer la session dirigée").click().run()
++    session_id = at.selectbox(key="trainer_session_review_id").value
++    assert any(select.label == "Question à prévisualiser" for select in at.selectbox)
++    next(toggle for toggle in at.toggle if toggle.label == "Modifier cette question").set_value(True).run()
++    scope = next(radio for radio in at.radio if radio.label == "Enregistrer la modification dans")
++    assert scope.value == "Cette session uniquement" and "Cette session et la banque" in scope.options
++    next(area for area in at.text_area if area.label == "Énoncé").input("Cas pratique.\n\nQuestion adaptée.")
++    next(button for button in at.button if button.label == "Enregistrer la modification").click().run()
++    assert not at.exception
++    assert session_db.get_training_session(session_id)["questions"][0]["question"] == "Cas pratique.\n\nQuestion adaptée."
++    assert database.load_quiz(quiz_id)["questions"][0]["question"] == question["question"]
+diff --git a/tests/test_question_presentation.py b/tests/test_question_presentation.py
+index 6083997..f4a37cd 100644
+--- a/tests/test_question_presentation.py
++++ b/tests/test_question_presentation.py
+@@ -39,9 +39,12 @@ def test_edits_at_two_questions_and_resume(saved_pilot):
+     assert not db.save_question_presentation(quiz_id, 0, questions[0], revised[0])
+     publication = db.load_quiz(quiz_id)
+     between = publication['presentation_history'][-1]['at']
+-    assert db.save_question_presentation(quiz_id, 0, revised[0], {**questions[0], 'explanation': 'Nouveau\ncorrigé'})
++    assert db.save_question_presentation(quiz_id, 0, publication['questions'][0], {**questions[0], 'explanation': 'Nouveau\ncorrigé'})
+     current = db.load_quiz(quiz_id)
+-    assert db.quiz_at_attempt_start(current, datetime(2026, 1, 1))['questions'] == questions
+-    assert db.quiz_at_attempt_start(current, between)['questions'][:2] == revised
+-    assert current['questions'][0] == {**questions[0], 'explanation': 'Nouveau\ncorrigé'}
++    def learner_fields(rows):
++        return [{k: v for k, v in q.items() if not k.startswith('_bank_')} for q in rows]
++
++    assert learner_fields(db.quiz_at_attempt_start(current, datetime(2026, 1, 1))['questions']) == questions
++    assert learner_fields(db.quiz_at_attempt_start(current, between)['questions'][:2]) == revised
++    assert learner_fields(current['questions'][:1]) == [{**questions[0], 'explanation': 'Nouveau\ncorrigé'}]
+     assert len(current['questions']) == 20
+diff --git a/tests/test_session_bank_presentation.py b/tests/test_session_bank_presentation.py
+new file mode 100644
+index 0000000..091d0b6
+--- /dev/null
++++ b/tests/test_session_bank_presentation.py
+@@ -0,0 +1,126 @@
++"""Publish local presentation changes to the canonical bank record in the caller's transaction."""
++from concurrent.futures import ThreadPoolExecutor
++import os
++
++import pytest
++
++from utils import question_bank as bank
++from utils.bank_presentation import apply_to_question_bank
++
++
++@pytest.fixture
++def catalog(tmp_path, monkeypatch):
++    dsn = os.getenv("QUIZ_ACCESS_TEST_DSN")
++    monkeypatch.setenv("APP_DATABASE_MODE", "postgres" if dsn else "sqlite")
++    if dsn:
++        monkeypatch.setenv("DATABASE_URL", dsn)
++        with bank.get_connection(catalog=True) as conn:
++            assert conn.execute("select current_database() as name").fetchone()["name"] == "quiz_access_ci"
++    else:
++        monkeypatch.setenv("SQLITE_DB_PATH", str(tmp_path / "bank.sqlite"))
++    bank.init_question_bank_db.cache_clear()
++    bank.init_question_bank_db()
++    yield
++    bank.init_question_bank_db.cache_clear()
++
++
++def _q(text):
++    return {"type": "single_choice", "question": text, "options": ["Nord", "Sud", "Est"],
++            "correct_answer": "B", "explanation": "Le sud.", "feedbacks": {"B": "Exact"}}
++
++
++def _publish(before, after):
++    with bank.get_connection(catalog=True) as conn:
++        if not bank._pg():
++            conn.execute("BEGIN IMMEDIATE")
++        return apply_to_question_bank(conn, before, after, publish=True)
++
++
++def _records(text):
++    mark = "%s" if bank._pg() else "?"
++    rows = bank._fetchall(f"SELECT question_json FROM question_bank WHERE question_text={mark}", (text,))
++    return [bank._json_load(row["question_json"]) for row in rows]
++
++
++def test_legacy_shuffle_local_edit_then_bank_and_stale_writer(catalog):
++    original = _q("Direction test legacy ?")
++    assert bank.add_question_to_bank(original)
++    # This format carried no source id once the historical generator saved the quiz.
++    legacy = bank.shuffle_qcm_options_stably([original], "ancien")[0]
++    assert legacy["options"] != original["options"]
++    local = apply_to_question_bank(None, legacy, {**legacy, "question": "Direction session ?"}, publish=False)
++    assert _records(original["question"])[0]["options"] == original["options"]
++    published = _publish(local, {**local, "explanation": "Une ligne.\n\nUne autre."})
++    assert published["_bank_id"]
++    stored, = _records(published["question"])
++    assert stored["options"] == original["options"]
++    assert stored["correct_answer"] == "B"
++    assert stored["feedbacks"] == original["feedbacks"]
++    assert stored["explanation"] == "Une ligne.\n\nUne autre."
++    # Another pre-edit snapshot can be recognized by its previous stem even after a rename.
++    with pytest.raises(ValueError):
++        _publish(legacy, {**legacy, "question": "Conflit ?"})
++    selected = bank.build_quiz_from_bank(bank.select_random_questions_scoped(limit=200), title="Essai")
++    picked = next(q for q in selected["questions"] if q["question"] == published["question"])
++    assert picked["_bank_id"] == published["_bank_id"]
++    assert picked["_bank_presentation_version"] == published["_bank_presentation_version"]
++    assert "_bank_presentation_aliases" not in picked
++
++
++def test_unlinked_question_can_be_added_once_and_transaction_rolled_back(catalog):
++    manual = _q("Question orpheline test ?")
++    new = {**manual, "question": "Nouvel énoncé test ?", "_session_original_explanation": "Local"}
++    with pytest.raises(RuntimeError):
++        with bank.get_connection(catalog=True) as conn:
++            apply_to_question_bank(conn, manual, new, publish=True)
++            raise RuntimeError("fail after bank write")
++    assert _records(new["question"]) == []
++    with ThreadPoolExecutor(max_workers=2) as pool:
++        a, b = list(pool.map(lambda _: _publish(manual, new), range(2)))
++    assert a["_bank_id"] == b["_bank_id"]
++    saved, = _records(new["question"])
++    assert "_session_original_explanation" not in saved
++    assert saved["correct_answer"] == manual["correct_answer"]
++
++
++def test_duplicate_question_hash_keeps_both_records(catalog):
++    a = _q("Fusion A ?")
++    b = _q("Fusion B ?")
++    for question in (a, b):
++        assert bank.add_question_to_bank(question)
++    with pytest.raises(ValueError):
++        _publish(a, {**a, "question": b["question"]})
++    assert len(_records(a["question"])) == len(_records(b["question"])) == 1
++
++
++def test_published_adaptation_and_original_keep_their_own_answers(catalog):
++    original = _q("Question d’origine avec des options différentes ?")
++    assert bank.add_question_to_bank(original, source_quiz_title="Cours original")
++    row_id = bank.select_random_questions_scoped(1, source_quiz_title="Cours original")[0]["_bank_id"]
++    # The legacy mock exams reference an inspiration even after completely rewriting the options.
++    question = {**original, "case_id": "DEMO-SUJET-02-Q12", "source_bank_id": row_id,
++                "bank_question_id": row_id, "options": ["Oui", "Non", "Indéterminé"],
++                "explanation": "Version de l’examen."}
++    draft = {**question, "explanation": "Justification adaptée."}
++    with bank.get_connection(catalog=True) as conn:
++        saved = apply_to_question_bank(conn, question, draft, publish=True, source_title="Examen adapté")
++    assert saved["_bank_id"] != row_id
++    assert _publish(question, draft)["_bank_id"] == saved["_bank_id"]
++    next_draw, = bank.select_random_questions_scoped(10, source_quiz_title="Examen adapté")
++    assert next_draw["options"] == draft["options"]
++    assert next_draw["correct_answer"] == "B" and next_draw["explanation"] == "Justification adaptée."
++    canonical, = bank.select_random_questions_scoped(10, source_quiz_title="Cours original")
++    assert canonical["options"] == original["options"] and canonical["explanation"] == original["explanation"]
++
++
++def test_sibling_adaptations_of_one_source_with_a_shared_case_stay_separate(catalog):
++    original = _q("AMONT : choisir une direction.")
++    assert bank.add_question_to_bank(original, source_quiz_title="Cours parcours")
++    row_id = bank.select_random_questions_scoped(1, source_quiz_title="Cours parcours")[0]["_bank_id"]
++    template = {**original, "case_id": "même étude", "source_bank_id": row_id,
++                "options": ["Oui", "Non", "Sans opinion"]}
++    first = {**template, "question": "Faut-il vérifier les pièces ?"}
++    second = {**template, "question": "Le signalement doit-il être transmis ?"}
++    left = _publish(first, {**first, "explanation": "Premier corrigé."})
++    right = _publish(second, {**second, "explanation": "Deuxième corrigé."})
++    assert len({left["_bank_id"], right["_bank_id"], row_id}) == 3
+diff --git a/tests/test_session_presentation.py b/tests/test_session_presentation.py
+new file mode 100644
+index 0000000..fe35657
+--- /dev/null
++++ b/tests/test_session_presentation.py
+@@ -0,0 +1,110 @@
++"""Scope, reuse and atomicity of edits made from the trainer's session preview."""
++import os
++from uuid import uuid4
++
++import pytest
++
++from utils import database as db
++from utils import learner_db, question_bank as bank, session_db as sessions
++
++
++@pytest.fixture
++def exercise(tmp_path, monkeypatch):
++    dsn = os.environ.get('QUIZ_ACCESS_TEST_DSN')
++    if dsn:
++        monkeypatch.setenv('APP_DATABASE_MODE', 'postgres')
++        monkeypatch.setenv('DATABASE_URL', dsn)
++        with db.get_connection() as conn:
++            assert conn.execute('select current_database() as name').fetchone()['name'] == 'quiz_access_ci'
++    else:
++        monkeypatch.setenv('APP_DATABASE_MODE', 'sqlite')
++        monkeypatch.setenv('SQLITE_DB_PATH', str(tmp_path / 'sessions.db'))
++    cached = (db.init_quiz_history_db, learner_db.init_learner_db, sessions.init_session_db, bank.init_question_bank_db)
++    for init in cached:
++        init.cache_clear()
++    learner_db.init_learner_db()
++    title = str(uuid4())
++    question = {'question': f'Question {title}', 'type': 'single_choice', 'case_id': title,
++                'correct_answer': 'A', 'options': ['Premier', 'Second'], 'explanation': 'Corrigé initial'}
++    quiz = db.save_quiz({'questions': [question]}, title=title)
++    session = sessions.create_training_session(title, title, [question], source=f'quiz_saved:{quiz}')
++    yield title, question, quiz, session
++    for init in cached:
++        init.cache_clear()
++
++
++def test_session_then_question_bank_and_future_session(exercise):
++    title, q, quiz_id, session_id = exercise
++    assert bank.add_question_to_bank(q, source_quiz_id=quiz_id, source_quiz_title=title)
++    participant = learner_db.create_or_get_learner('Essai', title + '@example.invalid')
++    joined = sessions.join_training_session(session_id, participant['id'])
++    sessions.save_session_answer(session_id, joined['id'], participant['id'], 1, q,
++                                 'A', 'A', True, 1, correct_feedback='Bien vu !')
++    sibling_id = sessions.create_training_session(title, title + '-2', [q], source=f'quiz_saved:{quiz_id}')
++    draft = {**q, 'question': f'Une consigne {title}\n\nsur deux paragraphes', 'explanation': 'Nouveau corrigé'}
++    assert sessions.save_session_question_presentation(session_id, 0, q, draft)
++    assert not sessions.save_session_question_presentation(session_id, 0, q, draft, also_bank=True)
++    assert bank.select_random_questions_scoped(1, source_quiz_title=title)[0]['question'] == q['question']
++    saved = sessions.get_training_session(session_id)['questions'][0]
++    assert sessions.save_session_question_presentation(session_id, 0, saved, saved, also_bank=True)
++    fresh_bank = bank.select_random_questions_scoped(10, source_quiz_title=title)
++    assert len(fresh_bank) == 1
++    assert fresh_bank[0]['question'] == draft['question']
++    assert fresh_bank[0]['correct_answer'] == q['correct_answer']
++    assert sessions.get_training_session(sibling_id)['questions'] == [q]
++    assert db.load_quiz(quiz_id)['questions'] == [q]
++    subsequent = sessions.create_training_session(title, title + '-3', fresh_bank)
++    assert sessions.get_training_session(subsequent)['questions'][0]['explanation'] == 'Nouveau corrigé'
++    previous = sessions.get_session_answer(session_id, joined['id'], 1)
++    assert saved['_session_original_explanation'] == q['explanation']
++    assert '_session_original_explanation' not in fresh_bank[0]
++    assert previous['question_text'] == q['question']
++    assert previous['correct_feedback'] == 'Bien vu !\n\nCorrigé initial'
++
++
++def test_saved_quiz_adds_a_missing_question_once(exercise):
++    title, q, quiz_id, session_id = exercise
++    draft = {**q, 'question': title + ' reformulée'}
++    assert db.save_question_presentation(quiz_id, 0, q, draft, also_bank=True)
++    saved = db.load_quiz(quiz_id)['questions'][0]
++    assert db.save_question_presentation(quiz_id, 0, saved, saved, also_bank=True)
++    rows = bank.select_random_questions_scoped(10, source_quiz_title=title)
++    assert len(rows) == 1 and rows[0]['question'] == draft['question']
++    assert sessions.get_training_session(session_id)['questions'] == [q]
++
++
++def test_combined_edit_rolls_back_both_writes(exercise, monkeypatch):
++    from utils import bank_presentation
++
++    title, q, _, session_id = exercise
++    publish = bank_presentation.apply_to_question_bank
++
++    def fail_after_bank_write(*args, **kwargs):
++        publish(*args, **kwargs)
++        raise ValueError('Conflit de test')
++
++    monkeypatch.setattr(bank_presentation, 'apply_to_question_bank', fail_after_bank_write)
++    with pytest.raises(ValueError, match='Conflit de test'):
++        sessions.save_session_question_presentation(session_id, 0, q,
++                                                   {**q, 'explanation': 'Autre'}, also_bank=True)
++    assert sessions.get_training_session(session_id)['questions'] == [q]
++    assert bank.select_random_questions_scoped(10, source_quiz_title=title) == []
++
++
++def test_publish_previously_edited_pilot_with_legacy_history(exercise):
++    from utils import cdpo_preassessment as cdpo
++
++    title, q, _, _ = exercise
++    questions = [dict(q, case_id=case, question=f'{title} {case}') for case in cdpo.CASE_IDS]
++    quiz = {'questions': questions}
++    quiz_id = db.save_quiz(quiz, title=title)
++    first = questions[0]
++    assert bank.add_question_to_bank(first, source_quiz_id=quiz_id, source_quiz_title=title)
++    legacy = {**first, 'question': 'Ancienne édition ' + title}
++    questions[0] = legacy
++    quiz['presentation_history'] = [{'at': '2026-01-01T10:00:00+00:00', 'case_id': first['case_id'],
++                                     'previous': {'question': first['question']}}]
++    db.update_saved_quiz(quiz_id, quiz, title=title)
++    assert db.save_question_presentation(quiz_id, 0, legacy, legacy, also_bank=True)
++    rows = bank.select_random_questions_scoped(10, source_quiz_title=title)
++    assert len(rows) == 1 and rows[0]['question'] == legacy['question']
+diff --git a/utils/bank_presentation.py b/utils/bank_presentation.py
+new file mode 100644
+index 0000000..124e16d
+--- /dev/null
++++ b/utils/bank_presentation.py
+@@ -0,0 +1,241 @@
++"""Publish a session's presentation to its original bank question inside one transaction."""
++import hashlib
++import json
++import sqlite3
++
++from utils import question_bank as bank
++
++FIELDS = ("question", "explanation", "presentation_image")
++ALIASES = "_bank_presentation_aliases"
++VERSION = "_bank_presentation_version"
++
++
++def _digest(value):
++    encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
++    return hashlib.sha256(encoded.encode()).hexdigest()
++
++
++def _version(question):
++    return _digest([question.get("question") or "", question.get("explanation") or "",
++                    question.get("presentation_image") or None])
++
++
++def link_bank_question(question, bank_id):
++    """Keep provenance even when the generator later shuffles the answer options."""
++    result = dict(question)
++    result.pop(ALIASES, None)
++    result.pop("_bank_origin", None)
++    result["_bank_id"] = bank_id
++    result[VERSION] = _version(question)
++    return result
++
++
++def _exercise(question):
++    """Compare the exercise, independently of its wording and of option shuffling."""
++    options = question.get("options") or []
++
++    def answer_text(value):
++        if isinstance(value, list):
++            return [answer_text(item) for item in value]
++        if isinstance(value, str) and len(value.strip()) == 1 and value.strip().isascii() and value.strip().isalpha():
++            index = ord(value.strip().upper()) - ord("A")
++        elif isinstance(value, int):
++            index = value
++        elif isinstance(value, str) and value.isdecimal():
++            index = int(value)
++        else:
++            return value
++        return options[index] if 0 <= index < len(options) else value
++
++    answer = answer_text(question.get("correct_answer", ""))
++    specifics = {k: question[k] for k in (
++        "pairs", "items", "correct_order", "correct_answers", "word_bank", "hotspots",
++        "media", "context", "case_context", "case_study", "image_url", "scenario_nodes",
++        "accepted_answers", "scenario_start", "total_points", "blanks", "ordering_items",
++        "expected_order", "self_assessment_items", "top_n", "ranking_mode", "max_points",
++        "max_words", "rubric", "evaluation_criteria", "grading_criteria",
++    ) if question.get(k)}
++    return _digest([question.get("type") or "single_choice", sorted(_digest(o) for o in options),
++                    answer, specifics])
++
++
++def _origin(question):
++    existing = question.get("_bank_origin")
++    if existing:
++        return existing
++    prompt = question.get("question") or ""
++    return {"prompt": prompt, "hash": bank.make_question_hash(question),
++            "version": question.get(VERSION) or _version(question),
++            "alias": _digest([prompt, question.get("case_id"), _exercise(question)])}
++
++
++def _publish_conflict():
++    return ValueError("La fiche correspondante dans la banque a changé ou son rattachement est ambigu. "
++                      "Vérifie la fiche avant de la publier. Tu peux conserver la version de cette session.")
++
++
++def _find_source(conn, table, mark, original, origin, source_quiz_id, *, variant_of=None):
++    columns = "id, question_hash, question_json, is_active"
++    lock = " FOR UPDATE" if bank._pg() else ""
++    if original.get("_bank_id") is not None:
++        row = conn.execute(f"SELECT {columns} FROM {table} WHERE id = {mark}{lock}",
++                           (original["_bank_id"],)).fetchone()
++        if row is None:
++            raise _publish_conflict()
++        return row
++
++    # Legacy quizzes often dropped the bank id. Limit the payloads loaded in
++    # Python, including when question_json is a historical PostgreSQL TEXT column.
++    contains = "strpos" if bank._pg() else "instr"
++    clauses = [f"question_hash = {mark}", f"question_text = {mark}",
++               f"{contains}(CAST(question_json AS TEXT), {mark}) > 0"]
++    params = [origin["hash"], origin["prompt"], origin["alias"]]
++    case_id = original.get("case_id")
++    if case_id:
++        clauses.append(f"{contains}(CAST(question_json AS TEXT), {mark}) > 0")
++        params.append(str(case_id))
++    source_key = original.get("question_id") or original.get("id")
++    if source_quiz_id is not None and source_key is not None:
++        clauses.append(f"source_quiz_id = {mark}")
++        params.append(source_quiz_id)
++    rows = conn.execute(f"SELECT {columns}, source_quiz_id FROM {table} WHERE " + " OR ".join(clauses) +
++                        " ORDER BY id" + lock, tuple(params)).fetchall()
++    matches = []
++    uncertain = False
++    original_shape = _exercise(original)
++    for row in rows:
++        if row["id"] == variant_of:
++            continue
++        source = bank._json_load(row["question_json"])
++        if not isinstance(source, dict):
++            raise _publish_conflict()
++        same_case = case_id and case_id == source.get("case_id")
++        if variant_of is not None:
++            if source.get("_bank_variant_key"):
++                # The exact variant hash was already looked up; this is a sibling.
++                continue
++            parent_id = source.get("source_bank_id") or source.get("bank_question_id")
++            if parent_id is not None and str(parent_id) != str(variant_of):
++                continue
++            if not same_case and origin["alias"] not in (source.get(ALIASES) or []):
++                continue
++        same_prompt = source.get("question") == origin["prompt"]
++        same_source_key = (source_quiz_id is not None and row["source_quiz_id"] == source_quiz_id
++                           and source_key is not None and source_key == (source.get("question_id") or source.get("id")))
++        if not (same_case or same_prompt or same_source_key or row["question_hash"] == origin["hash"]
++                or origin["alias"] in (source.get(ALIASES) or [])):
++            continue
++        if _exercise(source) == original_shape and not (
++                case_id and source.get("case_id") and not same_case):
++            matches.append(row)
++        else:
++            uncertain = True
++    if len(matches) > 1:
++        exact = [r for r in matches if r["question_hash"] == origin["hash"]
++                 or _version(bank._json_load(r["question_json"])) == origin["version"]]
++        if len(exact) == 1:
++            return exact[0]
++    if len(matches) > 1 or (not matches and uncertain):
++        raise _publish_conflict()
++    return matches[0] if matches else None
++
++
++def _resolve_reference(conn, table, mark, original, origin, source_quiz_id, result):
++    # Authored CDPO exercises carry their inspiration in bank_question_id /
++    # source_bank_id. It may be a QCM even when the exercise is an image or case.
++    # The bank needs both assessment models when their answer sets differ.
++    references = {str(original[k]) for k in ("bank_question_id", "source_bank_id")
++                  if original.get(k) is not None}
++    if original.get("_bank_id") is not None or not references:
++        return _find_source(conn, table, mark, original, origin, source_quiz_id), None
++    if len(references) != 1:
++        raise _publish_conflict()
++    reference = references.pop()
++    if not reference.isdecimal() or not (0 < int(reference) < 2**63):
++        raise _publish_conflict()
++    source_id = int(reference)
++    variant_key = _digest(["presentation-variant-v1", source_id, origin["alias"]])
++    lock = " FOR UPDATE" if bank._pg() else ""
++    columns = "id, question_hash, question_json, is_active"
++    variant = conn.execute(f"SELECT {columns} FROM {table} WHERE question_hash={mark}{lock}",
++                           (variant_key,)).fetchone()
++    if variant:
++        return variant, variant_key
++    source = conn.execute(f"SELECT {columns} FROM {table} WHERE id={mark}{lock}", (source_id,)).fetchone()
++    if source is None or not source["is_active"]:
++        raise _publish_conflict()
++    canonical = bank._json_load(source["question_json"])
++    if not isinstance(canonical, dict):
++        raise _publish_conflict()
++    if (_exercise(original) == _exercise(canonical) and
++            (_version(canonical) in (origin["version"], _version(result)) or
++             origin["alias"] in (canonical.get(ALIASES) or []))):
++        return source, None
++    # Some adaptations were already imported before a dedicated key existed.
++    prior = _find_source(conn, table, mark, original, origin, source_quiz_id, variant_of=source_id)
++    return prior, variant_key
++
++
++def apply_to_question_bank(conn, original, updated, *, publish, source_quiz_id=None, source_title=""):
++    """Return the working copy with provenance. The caller owns commit / rollback."""
++    result = dict(updated)
++    if not publish:
++        if original.get("_bank_id") is None or not original.get(VERSION):
++            result["_bank_origin"] = _origin(original)
++        return result
++
++    origin = _origin(original)
++    pg = bank._pg()
++    table, mark = ("public.question_bank", "%s") if pg else ("question_bank", "?")
++    if pg:
++        # Serialize first publication of two unlinked copies of the same original,
++        # even when the two trainers choose completely different new wordings.
++        identity = str(original.get("case_id") or origin["alias"])
++        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
++                     ("quiz-bank-presentation:" + identity,))
++    row, variant_key = _resolve_reference(conn, table, mark, original, origin, source_quiz_id, result)
++    if variant_key:
++        result["_bank_variant_key"] = variant_key
++    if row is None:
++        bank_id = bank.insert_bank_question(conn, result, source_quiz_id, source_title,
++                                            aliases=[origin["alias"]], variant_key=variant_key)
++        if bank_id is None:
++            raise _publish_conflict()
++        return link_bank_question(result, bank_id)
++
++    source = bank._json_load(row["question_json"])
++    if (not row["is_active"] or not isinstance(source, dict) or _exercise(source) != _exercise(original)
++            or (original.get("case_id") and source.get("case_id")
++                and source["case_id"] != original["case_id"])):
++        raise _publish_conflict()
++    if _version(source) == _version(result):
++        return link_bank_question(result, row["id"])
++    if _version(source) != origin["version"]:
++        raise _publish_conflict()
++
++    # Start from the canonical payload: the session may have a different option
++    # order and scoring letters. Record previous stems for other historical copies.
++    previous_alias = _origin(source)["alias"]
++    source[ALIASES] = list(dict.fromkeys([*(source.get(ALIASES) or []), previous_alias, origin["alias"]]))
++    for key in FIELDS:
++        if result.get(key) is None:
++            source.pop(key, None)
++        else:
++            source[key] = result[key]
++    if variant_key:
++        source["_bank_variant_key"] = variant_key
++    new_hash = bank.make_question_hash(source)
++    duplicate = conn.execute(f"SELECT id FROM {table} WHERE question_hash={mark} AND id<>{mark}",
++                             (new_hash, row["id"])).fetchone()
++    if duplicate:
++        raise _publish_conflict()
++    try:
++        conn.execute(f"UPDATE {table} SET question_hash={mark}, question_text={mark}, "
++                     f"question_json={mark} WHERE id={mark}",
++                     (new_hash, source["question"], json.dumps(source, ensure_ascii=False), row["id"]))
++    except Exception as exc:
++        # Another session can target the same new hash with a different source.
++        if getattr(exc, "sqlstate", None) == "23505" or isinstance(exc, sqlite3.IntegrityError):
++            raise _publish_conflict() from exc
++        raise
++    return link_bank_question(result, row["id"])
+diff --git a/utils/cdpo_preassessment.py b/utils/cdpo_preassessment.py
+index 94acb4f..4558522 100644
+--- a/utils/cdpo_preassessment.py
++++ b/utils/cdpo_preassessment.py
+@@ -142,7 +142,7 @@ def public_questions(items=None):
+     ]
+ 
+ 
+-def render_question_preview(draft, *, quiz):
++def render_question_preview(draft, *, quiz, namespace="editor"):
+     """Affiche la question avec les mêmes commandes que dans le pré-assessment."""
+     import streamlit.components.v1 as components
+ 
+@@ -154,7 +154,7 @@ def render_question_preview(draft, *, quiz):
+     index = CASE_IDS.index(draft["case_id"])
+     widget = components.declare_component("cdpo_question_preview", path=str(WIDGET))
+     widget(preview=True, questions=public_questions([items[index]]), number=index + 1,
+-           key=f"cdpo_preview_{draft['case_id']}", default=None)
++           key=f"cdpo_preview_{namespace}_{draft['case_id']}", default=None)
+ 
+ 
+ def _labels(question, values):
+diff --git a/utils/cohort_quiz.py b/utils/cohort_quiz.py
+new file mode 100644
+index 0000000..078808c
+--- /dev/null
++++ b/utils/cohort_quiz.py
+@@ -0,0 +1,146 @@
++"""Private presentation overrides for one promotion and one autonomous activity."""
++from datetime import datetime, timezone
++import json
++
++from utils import cdpo_preassessment as cdpo, database
++from utils.bank_presentation import FIELDS, apply_to_question_bank
++from utils.db_runtime import get_connection, get_sqlite_path
++
++
++_EDIT_FIELDS = (*FIELDS, '_bank_id', '_bank_origin', '_bank_presentation_version', '_bank_variant_key')
++
++
++def _base(activity, conn, mark, *, lock=False, fallback=None):
++    if activity == 'pre':
++        if fallback is None:
++            raise cdpo.PilotUnavailable('Ce pré-assessment est indisponible.')
++        quiz_id = fallback.get('_saved_quiz_id')
++        if quiz_id is None:
++            return fallback, 'pre', None
++    elif activity.startswith('quiz:') and activity[5:].isdecimal():
++        quiz_id = int(activity[5:])
++    else:
++        raise ValueError('Choisis un quiz préparé ou le pré-assessment.')
++    suffix = ' FOR UPDATE' if lock and database._pg() else ''
++    row = conn.execute(f'SELECT quiz_json,title FROM saved_quizzes WHERE id = {mark}{suffix}', (quiz_id,)).fetchone()
++    if not row:
++        return None, f'quiz:{quiz_id}', quiz_id
++    quiz = database._json_load(row['quiz_json'])
++    quiz.setdefault('quiz_title', row['title'])
++    return quiz, f'quiz:{quiz_id}', quiz_id
++
++
++def _utc(value):
++    dt = datetime.fromisoformat(value) if isinstance(value, str) else value
++    return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(timezone.utc).isoformat(timespec='microseconds')
++
++
++def _question_keys(questions):
++    # A case may span several questions; retain its occurrence within that case.
++    seen = {}
++    for i, question in enumerate(questions):
++        case = question.get('case_id') if isinstance(question, dict) else None
++        if case:
++            occurrence = seen.get(case, 0)
++            seen[case] = occurrence + 1
++            yield f'case:{case}:{occurrence}'
++        else:
++            yield f'position:{i}'
++
++
++def _overlay(conn, table, mark, cohort, activity, quiz, started_at=None):
++    query = f'SELECT revision,question_key,patch FROM {table} WHERE cohort={mark} AND activity={mark}'
++    values = (cohort, activity)
++    if started_at:
++        query += f' AND edited_at<={mark}'
++        values += (_utc(started_at),)
++        quiz = database.quiz_at_attempt_start(quiz, started_at)
++    changes = conn.execute(query + ' ORDER BY revision', values).fetchall()
++    if not changes:
++        return quiz, 0
++    questions = [dict(q) if isinstance(q, dict) else q for q in quiz['questions']]
++    by_key = dict(zip(_question_keys(questions), questions))
++    for row in changes:
++        question = by_key.get(row['question_key'])
++        if not isinstance(question, dict):
++            continue
++        for key, value in json.loads(row['patch']).items():
++            if value is None:
++                question.pop(key, None)
++            else:
++                question[key] = value
++    return {**quiz, 'questions': questions}, changes[-1]['revision']
++
++
++def _storage():
++    if database._pg():
++        return 'formation_ecrite.', '%s'
++    from utils.written_exam import _sqlite_schema
++    _sqlite_schema(str(get_sqlite_path()))
++    return '', '?'
++
++
++def load(cohort, activity, *, started_at=None, source=None):
++    database.init_quiz_history_db()
++    prefix, mark = _storage()
++    if activity == 'pre' and source is None:
++        try:
++            source = cdpo.prepared_source()
++        except cdpo.PilotUnavailable:
++            return None
++    with get_connection(catalog=True) as conn:
++        quiz, key, _ = _base(activity, conn, mark, fallback=source)
++        if quiz is None:
++            return None
++        effective, _ = _overlay(conn, prefix+'cohort_quiz_edits', mark, cohort, key, quiz, started_at)
++        return effective
++
++
++def save(cohort, activity, index, original_question, updated_question, *, also_bank=False):
++    if not isinstance(index, int) or index < 0 or not str(updated_question.get('question') or '').strip():
++        raise ValueError('Sélectionne une question et renseigne son énoncé.')
++    database.init_quiz_history_db()
++    if also_bank:
++        from utils.question_bank import init_question_bank_db
++        init_question_bank_db()
++    prefix, mark = _storage()
++    pg = database._pg()
++    source = cdpo.prepared_source() if activity == 'pre' else None
++    with get_connection(catalog=True) as conn:
++        if not pg:
++            conn.execute('BEGIN IMMEDIATE')
++        exists = conn.execute(f'SELECT name FROM {prefix}enrol_cohorts WHERE name={mark}'
++                              + (' FOR UPDATE' if pg else ''), (cohort,)).fetchone()
++        if not exists:
++            raise ValueError('Cette promotion est introuvable.')
++        quiz, activity, quiz_id = _base(activity, conn, mark, lock=True, fallback=source)
++        if not quiz:
++            return False
++        table = prefix+'cohort_quiz_edits'
++        effective, revision = _overlay(conn, table, mark, cohort, activity, quiz)
++        questions = effective['questions']
++        if index >= len(questions) or original_question != questions[index]:
++            return False
++        current = questions[index]
++        draft = dict(current)
++        for field in FIELDS:
++            if updated_question.get(field) is None:
++                draft.pop(field, None)
++            else:
++                draft[field] = updated_question[field]
++        if not also_bank and draft == current:
++            return True
++        origin = current
++        if quiz.get('presentation_history') and not (current.get('_bank_origin') or current.get('_bank_presentation_version')):
++            origin = database.quiz_at_attempt_start(quiz, datetime.min.replace(tzinfo=timezone.utc))['questions'][index]
++        draft = apply_to_question_bank(conn, origin, draft, publish=also_bank,
++                                       source_quiz_id=quiz_id, source_title=quiz.get('quiz_title') or cdpo.TITLE)
++        patch = {key: draft.get(key) for key in _EDIT_FIELDS if draft.get(key) != current.get(key)}
++        if patch:
++            now = conn.execute('SELECT clock_timestamp() AS ts').fetchone()['ts'] if pg else datetime.now(timezone.utc)
++            key = list(_question_keys(questions))[index]
++            conn.execute(f'INSERT INTO {table}(cohort,activity,revision,edited_at,question_key,patch) '
++                         f'VALUES({",".join([mark] * 6)})',
++                         (cohort,activity,revision+1,_utc(now),key,json.dumps(patch,ensure_ascii=False)))
++        conn.commit()
++    return True
+diff --git a/utils/cohort_quiz_schema.sql b/utils/cohort_quiz_schema.sql
+new file mode 100644
+index 0000000..35575c8
+--- /dev/null
++++ b/utils/cohort_quiz_schema.sql
+@@ -0,0 +1,9 @@
++CREATE TABLE IF NOT EXISTS cohort_quiz_edits (
++    cohort text NOT NULL REFERENCES enrol_cohorts(name),
++    activity text NOT NULL,
++    revision integer NOT NULL,
++    edited_at text NOT NULL,
++    question_key text NOT NULL,
++    patch text NOT NULL,
++    PRIMARY KEY (cohort, activity, revision)
++);
+diff --git a/utils/database.py b/utils/database.py
+index bfc42df..2ee0756 100644
+--- a/utils/database.py
++++ b/utils/database.py
+@@ -210,11 +210,11 @@ def find_cdpo_pilot_quizzes():
+     init_quiz_history_db()
+     mark = "%s" if _pg() else "?"
+     rows = _fetchall(f"""
+-        SELECT quiz_json FROM saved_quizzes
++        SELECT id, quiz_json FROM saved_quizzes
+         WHERE question_count = 20 AND CAST(quiz_json AS TEXT) LIKE {mark}
+         ORDER BY id DESC
+     """, ('%"CDPO-PRE-M-01"%',))
+-    return [_json_load(row["quiz_json"]) or {} for row in rows]
++    return [{**(_json_load(row["quiz_json"]) or {}), "_saved_quiz_id": row["id"]} for row in rows]
+ 
+ 
+ def load_quiz(quiz_id: int) -> Optional[Dict[str, Any]]:
+@@ -242,51 +242,87 @@ def get_saved_quiz(quiz_id: int) -> Optional[Dict[str, Any]]:
+ _PRESENTATION_FIELDS = ("question", "explanation", "presentation_image")
+ 
+ 
+-def save_question_presentation(quiz_id, index, original_question, updated_question):
+-    """Edit a saved question in place, rejecting stale edits to the same question."""
++def save_question_presentation(quiz_id, index, original_question, updated_question, *, also_bank=False):
++    """Edit an autonomous saved quiz and optionally its source question in the bank."""
++    init_quiz_history_db()
++    return _save_presentation(quiz_id, index, original_question, updated_question,
++                              session=False, also_bank=also_bank)
++
++
++def _save_presentation(record_id, index, original_question, updated_question, *, session, also_bank):
++    from utils.bank_presentation import apply_to_question_bank
+     from utils.cdpo_preassessment import is_prepared_pilot
+ 
+     if not isinstance(updated_question.get("question"), str) or not updated_question["question"].strip():
+         raise ValueError("Saisis un énoncé avant d’enregistrer.")
+     if not isinstance(index, int) or index < 0:
+         raise ValueError("La question sélectionnée est invalide.")
+-    init_quiz_history_db()
++    if also_bank:
++        from utils.question_bank import init_question_bank_db
++        init_question_bank_db()
++
+     pg = _pg()
+     mark = "%s" if pg else "?"
++    if session:
++        table, column, source = "training_sessions", "questions_json", "source"
++    else:
++        table, column, source = "saved_quizzes", "quiz_json", "NULL AS source"
++
+     with get_connection(catalog=True) as conn:
+         if not pg:
+             conn.execute("BEGIN IMMEDIATE")
+         row = conn.execute(
+-            f"SELECT quiz_json FROM saved_quizzes WHERE id = {mark}" + (" FOR UPDATE" if pg else ""),
+-            (quiz_id,),
++            f"SELECT {column}, title, {source} FROM {table} WHERE id = {mark}" + (" FOR UPDATE" if pg else ""),
++            (record_id,),
+         ).fetchone()
+         if not row:
+             return False
+-        quiz = _json_load(row["quiz_json"])
+-        questions = quiz.get("questions", [])
++        document = _json_load(row[column])
++        questions = document if session else document["questions"]
+         if index >= len(questions) or questions[index] != original_question:
+             return False
+         current = questions[index]
+         changed = [key for key in _PRESENTATION_FIELDS if current.get(key) != updated_question.get(key)]
+-        if not changed:
++        if not changed and not also_bank:
+             return True
+ 
+-        # A CDPO attempt can resume on another worker. Store only the changed
+-        # fields, once per edit, to reconstruct the presentation at its start.
+-        if is_prepared_pilot(quiz):
++        updated = dict(current)
++        for key in changed:
++            if updated_question.get(key) is None:
++                updated.pop(key, None)
++            else:
++                updated[key] = updated_question[key]
++
++        title = row["title"]
++        source_quiz_id = None if session else record_id
++        if session and also_bank:
++            kind, _, number = (row["source"] or "").partition(":")
++            if kind == "quiz_saved" and number.isdecimal():
++                saved = conn.execute(f"SELECT id, title FROM saved_quizzes WHERE id = {mark}", (int(number),)).fetchone()
++                if saved:
++                    source_quiz_id, title = saved["id"], saved["title"]
++
++        # Quizzes edited with the previous CDPO editor have a dated history,
++        # but no link to their original bank presentation. Recover its baseline.
++        original = current
++        if (not session and document.get("presentation_history")
++                and not (current.get("_bank_origin") or current.get("_bank_presentation_version"))):
++            original = quiz_at_attempt_start(document, datetime.min.replace(tzinfo=timezone.utc))["questions"][index]
++        # Bank resolution and the snapshot update take place under the same lock.
++        questions[index] = apply_to_question_bank(conn, original, updated, publish=also_bank,
++                                                  source_quiz_id=source_quiz_id, source_title=title)
++        if session and "explanation" in changed:
++            # Older directed answers can lack feedback. Keep their original correction.
++            questions[index].setdefault("_session_original_explanation", current.get("explanation") or "")
++        if changed and not session and is_prepared_pilot(document):
+             now = datetime.now(timezone.utc)
+             if pg:
+                 now = conn.execute("SELECT clock_timestamp() AS ts").fetchone()["ts"]
+-            quiz.setdefault("presentation_history", []).append({
++            document.setdefault("presentation_history", []).append({
+                 "at": now.isoformat(), "case_id": current["case_id"],
+                 "previous": {key: current.get(key) for key in changed},
+             })
+-        for key in changed:
+-            if updated_question.get(key) is None:
+-                current.pop(key, None)
+-            else:
+-                current[key] = updated_question[key]
+-        conn.execute(f"UPDATE saved_quizzes SET quiz_json = {mark} WHERE id = {mark}", (_json_db(quiz), quiz_id))
++        conn.execute(f"UPDATE {table} SET {column} = {mark} WHERE id = {mark}", (_json_db(document), record_id))
+         conn.commit()
+         return True
+ 
+diff --git a/utils/enrol_ui.py b/utils/enrol_ui.py
+index f9a13ad..730ab38 100644
+--- a/utils/enrol_ui.py
++++ b/utils/enrol_ui.py
+@@ -21,11 +21,10 @@ def activity_labels():
+     return labels
+ 
+ 
+-def _settings(group):
++def _settings(group, labels):
+     name = group["name"] if group else ""
+     today = db.today()
+     key = f"promotion_{name}_{group['revision'] if group else 'nouvelle'}"
+-    labels = activity_labels()
+     selected = json.loads(group["activities"]) if group else ["pre"]
+     for item in selected:
+         labels.setdefault(item, item)
+@@ -57,7 +56,7 @@ def _settings(group):
+             st.rerun()
+ 
+ 
+-def trainer():
++def trainer(render_test_question):
+     st.header("Mes stagiaires")
+     if notice := st.session_state.pop("roster_notice", None):
+         st.success(notice)
+@@ -66,11 +65,25 @@ def trainer():
+         "Promotion", list(groups) + [None], format_func=lambda x: x or "Créer une promotion"
+     )
+     group = groups.get(name)
++    labels = activity_labels()
+     if not group:
+-        _settings(None)
++        _settings(None, labels)
+         return
+     with st.expander("Calendrier et activités ouvertes"):
+-        _settings(group)
++        _settings(group, labels)
++    with st.expander("Préparer une activité autonome"):
++        from utils.quiz_editor_ui import render_editor
++
++        enabled = set(json.loads(group["activities"]))
++        activities = [k for k in labels if k == "pre" or k.startswith("quiz:")]
++        activities.sort(key=lambda k: k not in enabled)
++        selected_activity = st.selectbox(
++            "Activité à préparer pour cette promotion", activities,
++            format_func=lambda k: labels[k] + (" · attribuée" if k in enabled else ""),
++            key=f"prepare_activity_{name}",
++        )
++        st.caption("Tu peux préparer les questions avant d’ouvrir l’activité aux stagiaires.")
++        render_editor(selected_activity, render_test_question, kind="cohort", entry="promotion", cohort=name)
+     st.caption(
+         "Le stagiaire se connecte avec son identifiant et son code personnel. Tu lui transmets son invitation."
+     )
+diff --git a/utils/question_bank.py b/utils/question_bank.py
+index 3c40cfd..8a4531b 100644
+--- a/utils/question_bank.py
++++ b/utils/question_bank.py
+@@ -104,6 +104,9 @@ def normalize_text(value: Any) -> str:
+ 
+ 
+ def make_question_hash(question: Dict[str, Any]) -> str:
++    variant_key = question.get("_bank_variant_key")
++    if isinstance(variant_key, str) and len(variant_key) == 64 and all(c in "0123456789abcdef" for c in variant_key):
++        return variant_key
+     parts = [
+         normalize_text(question.get("type", "")),
+         normalize_text(question.get("question", "")),
+@@ -341,8 +344,8 @@ def list_bank_difficulties() -> List[str]:
+ 
+ def _question_from_row(row: Dict[str, Any]) -> Dict[str, Any]:
+     q = _json_load(row["question_json"]) or {}
+-    q["_bank_id"] = row["id"]
+-    return q
++    from utils.bank_presentation import link_bank_question
++    return link_bank_question(q, row["id"])
+ 
+ 
+ def select_random_questions(
+@@ -528,11 +531,7 @@ def build_quiz_from_bank(
+     mode: str = "random",
+     learner_email: str = "",
+ ) -> Dict[str, Any]:
+-    cleaned_questions = []
+-    for question in questions:
+-        q = dict(question)
+-        q.pop("_bank_id", None)
+-        cleaned_questions.append(q)
++    cleaned_questions = [dict(question) for question in questions]
+ 
+     return {
+         "quiz_title": title,
+@@ -993,9 +992,22 @@ def init_question_bank_db() -> None:
+ def add_question_to_bank(question, source_quiz_id=None, source_quiz_title="") -> bool:
+     """Ajoute une question avec les colonnes de taxonomie V23."""
+     init_question_bank_db()
++    with get_connection(catalog=True) as conn:
++        return insert_bank_question(conn, question, source_quiz_id, source_quiz_title) is not None
++
++
++def insert_bank_question(conn, question, source_quiz_id, source_quiz_title, *, aliases=(), variant_key=None):
++    """Insert through the caller's transaction; a duplicate returns None."""
+     q = prepare_question(question)
+     if not q.get("question"):
+-        return False
++        return None
++
++    q = {key: value for key, value in q.items() if not key.startswith(("_bank_", "_session_"))}
++    variant_key = variant_key or question.get("_bank_variant_key")
++    if variant_key:
++        q["_bank_variant_key"] = variant_key
++    if aliases:
++        q["_bank_presentation_aliases"] = list(aliases)
+ 
+     training_scope = (
+         q.get("training_scope")
+@@ -1024,40 +1036,21 @@ def add_question_to_bank(question, source_quiz_id=None, source_quiz_title="") ->
+         q.get("competency", ""),
+         q.get("concept_evaluated", ""),
+         q.get("question", ""),
+-        _json_db(q),
++        json.dumps(q, ensure_ascii=False),
+     )
+ 
+-    if _pg():
+-        with get_connection(catalog=True) as conn:
+-            with conn.cursor() as cur:
+-                cur.execute("""
+-                    INSERT INTO question_bank (
+-                        question_hash, source_quiz_id, source_quiz_title,
+-                        training_scope, question_set_type,
+-                        question_type, domain, subdomain, difficulty,
+-                        cognitive_level, competency, concept_evaluated,
+-                        question_text, question_json, is_active
+-                    )
+-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, true)
+-                    ON CONFLICT (question_hash) DO NOTHING
+-                    RETURNING id
+-                """, values)
+-                row = cur.fetchone()
+-        return row is not None
+-
+-    with get_connection(catalog=True) as conn:
+-        cursor = conn.execute("""
+-            INSERT OR IGNORE INTO question_bank (
+-                question_hash, source_quiz_id, source_quiz_title,
+-                training_scope, question_set_type,
+-                question_type, domain, subdomain, difficulty,
+-                cognitive_level, competency, concept_evaluated,
+-                question_text, question_json, is_active
+-            )
+-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+-        """, values)
+-        conn.commit()
+-        return cursor.rowcount > 0
++    # A string bound in the assignment context supports both historical text
++    # and jsonb columns in Postgres as well as SQLite text.
++    table = "public.question_bank" if _pg() else "question_bank"
++    marks = ", ".join(["%s" if _pg() else "?"] * len(values))
++    row = conn.execute(f"""
++        INSERT INTO {table} (
++            question_hash, source_quiz_id, source_quiz_title, training_scope, question_set_type,
++            question_type, domain, subdomain, difficulty, cognitive_level, competency,
++            concept_evaluated, question_text, question_json
++        ) VALUES ({marks}) ON CONFLICT (question_hash) DO NOTHING RETURNING id
++    """, values).fetchone()
++    return int(row["id"]) if row else None
+ 
+ 
+ def _v23_group_count(field):
+@@ -2268,7 +2261,8 @@ def _v23_question_from_row(row):
+     else:
+         q = _json_load(payload) or {}
+ 
+-    q["_bank_id"] = row.get("id")
++    from utils.bank_presentation import link_bank_question
++    q = link_bank_question(q, row["id"])
+ 
+     for field in [
+         "training_scope",
+diff --git a/utils/quiz_editor_ui.py b/utils/quiz_editor_ui.py
+index 33adbc6..08adff0 100644
+--- a/utils/quiz_editor_ui.py
++++ b/utils/quiz_editor_ui.py
+@@ -1,19 +1,21 @@
+ """Trainer editing of the presentation of a saved question."""
+ 
+ import base64
++from functools import partial
++from hashlib import sha256
+ from io import BytesIO
++import json
+ import re
+ 
+ import streamlit as st
+ from PIL import Image, ImageOps
+ 
+ from utils import cdpo_preassessment as cdpo
+-from utils import database
++from utils import database, session_db
+ from utils.visual_hotspots import MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS
+ 
+ 
+ _BLANK = re.compile(r"\[\s*(?:\.\.\.|…+)\s*\]")
+-_STATE = "question_presentation_editor"
+ 
+ 
+ def _uploaded_illustration(upload):
+@@ -66,39 +68,78 @@ def _draft(original, prompt, explanation, upload, remove, caption, alt, is_pilot
+     return updated
+ 
+ 
+-def render_editor(quiz_id, render_generic):
+-    """Loaded only when a trainer opens the editor for the selected history entry."""
+-    if not st.toggle("Modifier une question", key=f"edit_quiz_{quiz_id}"):
+-        st.session_state.pop(_STATE, None)
++def _slot(target_id, kind, entry, cohort):
++    identity = json.dumps([kind, target_id, entry, cohort], ensure_ascii=False)
++    return "question_editor_" + sha256(identity.encode()).hexdigest()[:16]
++
++
++def open_question_editor(target_id, *, kind="quiz", entry="history", cohort=None, index=None):
++    """Select an existing question directly from its preview or after session creation."""
++    slot = _slot(target_id, kind, entry, cohort)
++    st.session_state[slot + "_open"] = True
++    if index is not None:
++        st.session_state[slot + "_index"] = index
++        st.session_state[slot + "_editing"] = True
++
++
++def render_editor(target_id, render_generic, *, kind="quiz", entry="history", cohort=None):
++    """Preview the learner's question and edit the selected quiz, session or cohort copy."""
++    slot = _slot(target_id, kind, entry, cohort)
++    if not st.toggle("Prévisualiser et modifier les questions", key=slot + "_open"):
++        st.session_state.pop(slot, None)
+         return
+-    page = st.session_state.get(_STATE)
+-    if not page or page["quiz_id"] != quiz_id:
+-        quiz = database.load_quiz(quiz_id)
+-        if not quiz or not quiz.get("questions"):
+-            st.info("Ce quiz ne contient aucune question à modifier.")
+-            return
+-        page = {"quiz_id": quiz_id, "quiz": quiz, "revision": 0}
+-        st.session_state[_STATE] = page
++    if kind == "cohort":
++        from utils import cohort_quiz
++        load = partial(cohort_quiz.load, cohort, target_id)
++        save = partial(cohort_quiz.save, cohort, target_id)
++    elif kind == "session":
++        load = partial(session_db.get_training_session, target_id)
++        save = partial(session_db.save_session_question_presentation, target_id)
++    else:
++        load = partial(database.load_quiz, target_id)
++        save = partial(database.save_question_presentation, target_id)
++    if kind == "quiz":
++        local, both = "Ce quiz préparé uniquement", "Ce quiz préparé et la banque"
++    else:
++        local, both = "Cette session uniquement", "Cette session et la banque"
+ 
++    page = st.session_state.get(slot)
++    if page is None:
++        try:
++            quiz = load()
++        except cdpo.PilotUnavailable as exc:
++            st.info(str(exc))
++            return
++        page = {"quiz": quiz, "revision": 0}
++        st.session_state[slot] = page
+     quiz = page["quiz"]
+-    questions = quiz["questions"]
++    questions = (quiz or {}).get("questions") or []
+     indexes = [i for i, question in enumerate(questions) if isinstance(question, dict)]
+     if not indexes:
+-        st.info("Ce quiz ne contient aucune question à modifier.")
++        st.info("Aucune question à modifier dans cette activité.")
+         return
+-    is_pilot = cdpo.is_prepared_pilot(quiz)
++    is_pilot = kind != "session" and cdpo.is_prepared_pilot(quiz)
+     if is_pilot:
+         indexes.sort(key=lambda i: cdpo.CASE_IDS.index(questions[i]["case_id"]))
+     labels = {
+         index: f"Question {position} · {' '.join(str(questions[index].get('question', '')).split())[:110]}"
+         for position, index in enumerate(indexes, start=1)
+     }
+-    index = st.selectbox("Question à modifier", indexes, format_func=labels.get,
+-                         key=f"edit_question_{quiz_id}")
++    index = st.selectbox("Question à prévisualiser", indexes, format_func=labels.get, key=slot + "_index")
+     question = questions[index]
+-    form_key = f"question_form_{quiz_id}_{index}_{page['revision']}"
+-    if page.pop("saved", False):
+-        st.success("Modification enregistrée pour les prochaines tentatives.")
++    form_key = f"{slot}_{index}_{page['revision']}"
++    if message := page.pop("notice", None):
++        st.success(message)
++
++    def preview(draft):
++        from utils.quiz_presentation import render_question_preview
++        render_question_preview(draft, quiz=quiz, render_generic=render_generic,
++                                index=indexes.index(index) + 1, namespace=slot,
++                                use_pilot=is_pilot)
++
++    if not st.toggle("Modifier cette question", key=slot + "_editing"):
++        preview(question)
++        return
+ 
+     with st.form(form_key):
+         prompt = st.text_area("Énoncé", value=question.get("question") or "",
+@@ -114,23 +155,32 @@ def render_editor(quiz_id, render_generic):
+             caption = st.text_input("Légende", value=image.get("caption", ""), key=form_key + "_caption")
+             alt = st.text_input("Texte alternatif", value=image.get("alt", ""), key=form_key + "_alt")
+             remove = bool(image) and st.checkbox("Retirer l’illustration", key=form_key + "_remove")
++        scope = st.radio("Enregistrer la modification dans", [local, both], key=form_key + "_scope")
++        if kind == "quiz":
++            st.caption("Ce quiz préparé est partagé par les promotions qui l’utilisent. Pour adapter une seule promotion, ouvre son activité dans Mes stagiaires.")
++        st.caption("L’option avec la banque rend cette version réutilisable dans les futurs quiz.")
+         preview_col, save_col = st.columns(2)
+         with preview_col:
+-            preview = st.form_submit_button("Aperçu stagiaire")
++            show_preview = st.form_submit_button("Aperçu stagiaire")
+         with save_col:
+-            save = st.form_submit_button("Enregistrer pour les prochaines tentatives", type="primary")
++            submit = st.form_submit_button("Enregistrer la modification", type="primary")
+ 
+-    if preview or save:
++    if show_preview or submit:
+         try:
+             draft = _draft(question, prompt, explanation, upload, remove, caption, alt, is_pilot)
+-            if preview:
++            if show_preview:
+                 page["preview"] = index, draft
+-            elif draft == question:
++            elif draft == question and scope == local:
+                 st.info("La version enregistrée contient déjà ces modifications.")
+-            elif database.save_question_presentation(quiz_id, index, question, draft):
++            elif save(index, question, draft, also_bank=scope == both):
+                 page["revision"] += 1
+-                questions[index] = draft
+-                page["saved"] = True
++                page["quiz"] = load()
++                if kind == "quiz" and target_id == st.session_state.get("last_saved_id"):
++                    st.session_state.quiz = page["quiz"]
++                destination = "le quiz préparé" if kind == "quiz" else "cette session"
++                if scope == both:
++                    destination += " et dans la banque"
++                page["notice"] = f"Modification enregistrée dans {destination}."
+                 page.pop("conflict", None)
+                 page.pop("preview", None)
+                 st.rerun()
+@@ -144,19 +194,12 @@ def render_editor(quiz_id, render_generic):
+         st.warning("Cette question a été mise à jour ou retirée pendant la modification. "
+                    "Copie tes modifications avant de recharger la dernière version.")
+         if st.button("Recharger la version enregistrée", key=form_key + "_reload"):
+-            fresh = database.load_quiz(quiz_id)
+-            if fresh and fresh.get("questions"):
+-                page["quiz"] = fresh
+-                page["revision"] += 1
+-                page.pop("conflict", None)
+-                page.pop("preview", None)
+-            else:
+-                st.session_state.pop(_STATE, None)
++            page["quiz"] = load()
++            page["revision"] += 1
++            page.pop("conflict", None)
++            page.pop("preview", None)
+             st.rerun()
+ 
+     if page.get("preview") and page["preview"][0] == index:
+-        from utils.quiz_presentation import render_question_preview
+-
+         st.markdown("#### Aperçu stagiaire")
+-        render_question_preview(page["preview"][1], quiz=quiz, render_generic=render_generic,
+-                                index=indexes.index(index) + 1)
++        preview(page["preview"][1])
+diff --git a/utils/quiz_presentation.py b/utils/quiz_presentation.py
+index fd90e61..4bd1fa9 100644
+--- a/utils/quiz_presentation.py
++++ b/utils/quiz_presentation.py
+@@ -25,14 +25,16 @@ def render_presentation_image(image):
+     )
+ 
+ 
+-def render_question_preview(draft, *, quiz, render_generic, index):
+-    if cdpo.is_prepared_pilot(quiz):
+-        cdpo.render_question_preview(draft, quiz=quiz)
++def render_question_preview(draft, *, quiz, render_generic, index, namespace="editor", use_pilot=None):
++    if use_pilot is None:
++        use_pilot = cdpo.is_prepared_pilot(quiz)
++    if use_pilot:
++        cdpo.render_question_preview(draft, quiz=quiz, namespace=namespace)
+     else:
+-        identity = f"{quiz.get('quiz_title', '')}/{index}/{draft.get('question', '')}"
++        identity = f"{namespace}/{quiz.get('quiz_title', '')}/{index}/{draft.get('question', '')}"
+         key = "editor_" + sha256(identity.encode("utf-8")).hexdigest()[:16]
+         render_generic(draft, index, preview_key=key)
+     if draft.get("explanation"):
+         with st.expander("Aperçu de l’explication après la remise"):
+-            with st.container(key="quiz_text_editor_explanation"):
++            with st.container(key=f"quiz_text_editor_explanation_{namespace}"):
+                 st.markdown(draft["explanation"])
+diff --git a/utils/session_db.py b/utils/session_db.py
+index 5cb7818..53d6ab2 100644
+--- a/utils/session_db.py
++++ b/utils/session_db.py
+@@ -232,6 +232,15 @@ def get_training_session(session_id: int) -> Optional[Dict[str, Any]]:
+     return _session_from_row(row) if row else None
+ 
+ 
++def save_session_question_presentation(session_id, index, original_question, updated_question, *, also_bank=False):
++    """Edit this session's copy, independently of other sessions and its saved quiz."""
++    from utils.database import _save_presentation
++
++    init_session_db()
++    return _save_presentation(session_id, index, original_question, updated_question,
++                              session=True, also_bank=also_bank)
++
++
+ def get_training_session_by_code(access_code: str) -> Optional[Dict[str, Any]]:
+     init_session_db()
+     clean_code = access_code.strip().upper()
+@@ -341,6 +350,10 @@ def list_session_participants(session_id: int) -> List[Dict[str, Any]]:
+ 
+ def save_session_answer(session_id: int, participant_id: int, learner_id: int, question_index: int, question: Dict[str, Any], user_answer: Any, correct_answer: Any, is_correct: Optional[bool], score: float, selected_feedback: str = "", correct_feedback: str = "") -> None:
+     init_session_db()
++    # Keep the explanation the learner saw, even when the trainer edits this question later.
++    explanation = question.get("explanation") or ""
++    if explanation and explanation not in (correct_feedback or ""):
++        correct_feedback = f"{correct_feedback}\n\n{explanation}" if correct_feedback else explanation
+     is_correct_db = None if is_correct is None else (bool(is_correct) if _pg() else (1 if is_correct else 0))
+     values = (session_id, participant_id, learner_id, question_index, question.get("type", ""), question.get("question", ""), _json_value(user_answer), _json_value(correct_answer), is_correct_db, float(score), selected_feedback, correct_feedback)
+     if _pg():
+diff --git a/utils/written_exam.py b/utils/written_exam.py
+index ae249ca..6dd52d5 100644
+--- a/utils/written_exam.py
++++ b/utils/written_exam.py
+@@ -26,7 +26,7 @@ def encode(value):
+ @lru_cache(maxsize=8)
+ def _sqlite_schema(path):
+     with closing(get_connection()) as conn:
+-        for name in ("written_schema.sql", "enrol_schema.sql"):
++        for name in ("written_schema.sql", "enrol_schema.sql", "cohort_quiz_schema.sql"):
+             conn.executescript(Path(__file__).with_name(name).read_text())
+ 
+ 

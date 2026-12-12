@@ -97,12 +97,16 @@ def learner_records(*, trainer=False):
 
 
 @contextmanager
-def get_postgres_connection():
+def get_postgres_connection(*, catalog=False):
     started = time.perf_counter()
     with _get_postgres_pool().connection(timeout=30) as conn:
         print(f"[PERF][DB_CHECKOUT] {time.perf_counter() - started:.3f}s", flush=True)
         schema = _record_schema.get()
-        if schema:
+        if catalog:
+            # Shared quizzes and their schema live in public, even when a
+            # learner or trainer has an active record namespace.
+            conn.execute("SET LOCAL search_path TO public")
+        elif schema:
             # Transaction-local settings also work with Supabase transaction pooling.
             # Resolve the learner table explicitly to fail closed on missing migrations.
             tables = ["learners", "quiz_attempts", "learner_answers", "session_participants", "session_answers"]
@@ -116,10 +120,10 @@ def get_postgres_connection():
         yield conn
 
 
-def get_connection():
+def get_connection(*, catalog=False):
     if get_database_mode() == "sqlite":
         return get_sqlite_connection()
-    return get_postgres_connection()
+    return get_postgres_connection(catalog=catalog)
 
 
 def test_connection() -> Dict[str, Any]:

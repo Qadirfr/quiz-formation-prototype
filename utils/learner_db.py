@@ -46,7 +46,7 @@ def _fetchall(sql: str, params: tuple = ()) -> List[Dict[str, Any]]:
 @lru_cache(maxsize=1)
 def init_learner_db() -> None:
     if _pg():
-        with get_connection() as conn:
+        with get_connection(catalog=True) as conn:
             with conn.cursor() as cur:
                 cur.execute("""
                     CREATE TABLE IF NOT EXISTS learners (

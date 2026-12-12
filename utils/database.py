@@ -39,7 +39,7 @@ def _json_load(value: Any) -> Any:
 
 
 def _fetchall(sql: str, params: tuple = ()) -> List[Dict[str, Any]]:
-    with get_connection() as conn:
+    with get_connection(catalog=True) as conn:
         if _pg():
             with conn.cursor() as cur:
                 cur.execute(sql, params)
@@ -59,7 +59,7 @@ def init_quiz_db() -> None:
 @lru_cache(maxsize=1)
 def init_quiz_history_db() -> None:
     if _pg():
-        with get_connection() as conn:
+        with get_connection(catalog=True) as conn:
             with conn.cursor() as cur:
                 cur.execute("""
                     CREATE TABLE IF NOT EXISTS saved_quizzes (
@@ -76,7 +76,7 @@ def init_quiz_history_db() -> None:
             conn.commit()
         return
 
-    with get_connection() as conn:
+    with get_connection(catalog=True) as conn:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS saved_quizzes (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -106,7 +106,7 @@ def save_quiz(
     question_count = len(quiz.get("questions", []) or [])
 
     if _pg():
-        with get_connection() as conn:
+        with get_connection(catalog=True) as conn:
             with conn.cursor() as cur:
                 cur.execute("""
                     INSERT INTO saved_quizzes (
@@ -126,7 +126,7 @@ def save_quiz(
             conn.commit()
         return int(row["id"])
 
-    with get_connection() as conn:
+    with get_connection(catalog=True) as conn:
         cursor = conn.execute("""
             INSERT INTO saved_quizzes (
                 title, module, difficulty, question_count, quiz_json, source_preview
@@ -220,7 +220,7 @@ def find_cdpo_pilot_quizzes():
 def load_quiz(quiz_id: int) -> Optional[Dict[str, Any]]:
     init_quiz_history_db()
     if _pg():
-        with get_connection() as conn:
+        with get_connection(catalog=True) as conn:
             with conn.cursor() as cur:
                 cur.execute("SELECT quiz_json FROM saved_quizzes WHERE id = %s", (quiz_id,))
                 row = cur.fetchone()
@@ -228,7 +228,7 @@ def load_quiz(quiz_id: int) -> Optional[Dict[str, Any]]:
             return None
         return _json_load(row["quiz_json"])
 
-    with get_connection() as conn:
+    with get_connection(catalog=True) as conn:
         row = conn.execute("SELECT quiz_json FROM saved_quizzes WHERE id = ?", (quiz_id,)).fetchone()
     if not row:
         return None
@@ -253,7 +253,7 @@ def save_question_presentation(quiz_id, index, original_question, updated_questi
     init_quiz_history_db()
     pg = _pg()
     mark = "%s" if pg else "?"
-    with get_connection() as conn:
+    with get_connection(catalog=True) as conn:
         if not pg:
             conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
@@ -316,13 +316,13 @@ def quiz_at_attempt_start(quiz, started_at):
 def delete_quiz(quiz_id: int) -> None:
     init_quiz_history_db()
     if _pg():
-        with get_connection() as conn:
+        with get_connection(catalog=True) as conn:
             with conn.cursor() as cur:
                 cur.execute("DELETE FROM saved_quizzes WHERE id = %s", (quiz_id,))
             conn.commit()
         return
 
-    with get_connection() as conn:
+    with get_connection(catalog=True) as conn:
         conn.execute("DELETE FROM saved_quizzes WHERE id = ?", (quiz_id,))
         conn.commit()
 
@@ -349,7 +349,7 @@ def update_saved_quiz(
     question_count = len(quiz.get("questions", []) or [])
 
     if _pg():
-        with get_connection() as conn:
+        with get_connection(catalog=True) as conn:
             with conn.cursor() as cur:
                 cur.execute("""
                     UPDATE saved_quizzes
@@ -372,7 +372,7 @@ def update_saved_quiz(
             conn.commit()
         return
 
-    with get_connection() as conn:
+    with get_connection(catalog=True) as conn:
         conn.execute("""
             UPDATE saved_quizzes
             SET title = ?,

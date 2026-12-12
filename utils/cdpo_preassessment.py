@@ -1,13 +1,12 @@
 """Questions et correction de l'essai interactif CDPO."""
 import json
-from functools import lru_cache
 from pathlib import Path
 
 
 TITLE = "CDPO Pre-assessment · Essai interactif"
 PILOT_GROUP = "test-cdpo"
 WIDGET = Path(__file__).with_name("cdpo_widget")
-PUBLIC_FIELDS = ("mode", "prompt", "options", "rows", "image", "alt", "zones")
+PUBLIC_FIELDS = ("mode", "prompt", "options", "rows", "image", "alt", "zones", "presentation_image")
 
 
 # Ordre de présentation des cas validés dans l'essai de positionnement.
@@ -36,6 +35,8 @@ def from_prepared_quiz(quiz):
             "prompt": q["question"], "source": q.get("source_excerpt", ""),
             **{k: q[k] for k in ("explanation", "learning_objective", "cognitive_level", "competency")},
         }
+        if q.get("presentation_image"):
+            item["presentation_image"] = q["presentation_image"]
         typ = q["type"]
         if typ == "single_choice":
             options = [v for v in q["options"] if v.rstrip(".") != "Je ne sais pas encore"]
@@ -68,18 +69,27 @@ def from_prepared_quiz(quiz):
                         key=[labels.index(v) for v in q["correct_order"]])
         elif typ == "fill_blank":
             # Le modèle importé conserve les phrases avec le marqueur [...].
-            sentences = re.split(r"(?<=\.)\s+(?=[A-ZÀ-Ü])", q["question"])
-            fields = [line.replace(" [...].", "…").replace(" [...]", "…") for line in sentences if "[...]" in line]
-            intro = " ".join(line for line in sentences if "[...]" not in line)
+            text = q["question"]
+            answers = q["correct_answers"]
+            separator = r"(?<=\.)\s+(?=[A-ZÀ-Ü])"
+            first_blank = text.find("[...]")
+            cuts = [m for m in re.finditer(separator, text) if m.end() <= first_blank]
+            start = cuts[-1].end() if cuts else 0
+            intro = text[:start].rstrip()
+            fields = re.split(separator, text[start:])
+            if len(fields) == len(answers) and all(f.count("[...]") == 1 for f in fields):
+                rows = [f.replace("[...]", "…") for f in fields]
+                prompt = intro
+            else:
+                # Plusieurs blancs peuvent partager une phrase ou un paragraphe.
+                numbers = iter(range(1, text.count("[...]") + 1))
+                prompt = re.sub(r"\[\.\.\.\]", lambda _: f"[{next(numbers)}]", text)
+                rows = [f"Réponse [{i}]" for i in range(1, len(answers) + 1)]
             options = q["word_bank"]
-            item.update(mode="fill", prompt=intro + " Complète les deux phrases.", options=options,
-                        rows=fields, key=[options.index(v) for v in q["correct_answers"]])
+            item.update(mode="fill", prompt=prompt or "Complète les phrases.", options=options,
+                        rows=rows, key=[options.index(v) for v in answers])
         else:
             raise ValueError(f"Format inconnu pour le cas {case_id}.")
-        if item["mode"] == "sort":
-            item["explanation"] = item["explanation"].split(" Classement attendu :")[0]
-        if item["mode"] == "multiple":
-            item["explanation"] = item["explanation"].split(" Les deux éléments attendus sont les suivants.")[0]
         questions.append(item)
     return questions
 
@@ -88,25 +98,23 @@ class PilotUnavailable(ValueError):
     pass
 
 
-@lru_cache(maxsize=1)
-def questions():
+def prepared_source():
     from utils.session_db import find_sessions_with_pilot_cases
     from utils.question_bank import get_active_cdpo_pilot_cases
     from utils.database import find_cdpo_pilot_quizzes
     from utils.db_runtime import get_setting
 
     for quiz in find_cdpo_pilot_quizzes():
-        items = from_prepared_quiz(quiz)
-        if items:
-            return items
-    bank_items = from_prepared_quiz({"questions": get_active_cdpo_pilot_cases(CASE_IDS)})
-    if bank_items:
-        return bank_items
+        if is_prepared_pilot(quiz):
+            return quiz
+    bank = {"questions": get_active_cdpo_pilot_cases(CASE_IDS)}
+    if is_prepared_pilot(bank):
+        return bank
     for session_items in find_sessions_with_pilot_cases():
         if isinstance(session_items, list):
-            items = from_prepared_quiz({"questions": session_items})
-            if items:
-                return items
+            quiz = {"questions": session_items}
+            if is_prepared_pilot(quiz):
+                return quiz
     # Une installation sans ce quiz peut recevoir la sélection privée au déploiement.
     private_export = get_setting("CDPO_PILOT_EXPORT")
     if private_export:
@@ -114,17 +122,39 @@ def questions():
         import gzip
 
         raw = gzip.decompress(base64.b64decode(private_export))
-        items = from_prepared_quiz(json.loads(raw))
-        if items:
-            return items
+        quiz = json.loads(raw)
+        if is_prepared_pilot(quiz):
+            return quiz
     raise PilotUnavailable("Le pré-assessment de 20 questions n’est pas encore disponible dans cet espace.")
 
 
-def public_questions():
+def questions(started_at=None, *, source=None):
+    from utils.database import quiz_at_attempt_start
+
+    quiz = source if source is not None else prepared_source()
+    return from_prepared_quiz(quiz_at_attempt_start(quiz, started_at))
+
+
+def public_questions(items=None):
     return [
         {**{k: q[k] for k in PUBLIC_FIELDS if k in q}, "needed": len(q["key"])}
-        for q in questions()
+        for q in (questions() if items is None else items)
     ]
+
+
+def render_question_preview(draft, *, quiz):
+    """Affiche la question avec les mêmes commandes que dans le pré-assessment."""
+    import streamlit.components.v1 as components
+
+    preview = {**quiz, "questions": [
+        draft if q.get("case_id") == draft["case_id"] else q
+        for q in quiz["questions"]
+    ]}
+    items = from_prepared_quiz(preview)
+    index = CASE_IDS.index(draft["case_id"])
+    widget = components.declare_component("cdpo_question_preview", path=str(WIDGET))
+    widget(preview=True, questions=public_questions([items[index]]), number=index + 1,
+           key=f"cdpo_preview_{draft['case_id']}", default=None)
 
 
 def _labels(question, values):
@@ -136,8 +166,9 @@ def _labels(question, values):
     return choices
 
 
-def grade(answers):
-    items = questions()
+def grade(answers, items=None):
+    if items is None:
+        items = questions()
     if not isinstance(answers, list) or len(answers) != len(items):
         raise ValueError("Il faut répondre aux 20 questions avant de terminer.")
     results = []
@@ -163,6 +194,8 @@ def grade(answers):
             "explanation": q["explanation"], "source_excerpt": q["source"],
             "image_alt": q.get("alt", ""),
         }
+        if q.get("presentation_image"):
+            snapshot["presentation_image"] = q["presentation_image"]
         results.append(dict(
             question_index=i, question=snapshot, is_correct=correct, score=int(correct),
             user_answer=["Je ne sais pas encore"] if unknown else _labels(q, values),

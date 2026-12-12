@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from functools import lru_cache
 from typing import Any, Dict, List, Optional
 
@@ -99,6 +100,8 @@ def save_quiz(
     source_preview: str = "",
 ) -> int:
     init_quiz_history_db()
+    quiz = dict(quiz)
+    quiz.pop("presentation_history", None)  # A new quiz has no earlier attempts.
     quiz_title = title or quiz.get("quiz_title", "") or "Quiz sans titre"
     question_count = len(quiz.get("questions", []) or [])
 
@@ -234,6 +237,80 @@ def load_quiz(quiz_id: int) -> Optional[Dict[str, Any]]:
 
 def get_saved_quiz(quiz_id: int) -> Optional[Dict[str, Any]]:
     return load_quiz(quiz_id)
+
+
+_PRESENTATION_FIELDS = ("question", "explanation", "presentation_image")
+
+
+def save_question_presentation(quiz_id, index, original_question, updated_question):
+    """Edit a saved question in place, rejecting stale edits to the same question."""
+    from utils.cdpo_preassessment import is_prepared_pilot
+
+    if not isinstance(updated_question.get("question"), str) or not updated_question["question"].strip():
+        raise ValueError("Saisis un énoncé avant d’enregistrer.")
+    if not isinstance(index, int) or index < 0:
+        raise ValueError("La question sélectionnée est invalide.")
+    init_quiz_history_db()
+    pg = _pg()
+    mark = "%s" if pg else "?"
+    with get_connection() as conn:
+        if not pg:
+            conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            f"SELECT quiz_json FROM saved_quizzes WHERE id = {mark}" + (" FOR UPDATE" if pg else ""),
+            (quiz_id,),
+        ).fetchone()
+        if not row:
+            return False
+        quiz = _json_load(row["quiz_json"])
+        questions = quiz.get("questions", [])
+        if index >= len(questions) or questions[index] != original_question:
+            return False
+        current = questions[index]
+        changed = [key for key in _PRESENTATION_FIELDS if current.get(key) != updated_question.get(key)]
+        if not changed:
+            return True
+
+        # A CDPO attempt can resume on another worker. Store only the changed
+        # fields, once per edit, to reconstruct the presentation at its start.
+        if is_prepared_pilot(quiz):
+            now = datetime.now(timezone.utc)
+            if pg:
+                now = conn.execute("SELECT clock_timestamp() AS ts").fetchone()["ts"]
+            quiz.setdefault("presentation_history", []).append({
+                "at": now.isoformat(), "case_id": current["case_id"],
+                "previous": {key: current.get(key) for key in changed},
+            })
+        for key in changed:
+            if updated_question.get(key) is None:
+                current.pop(key, None)
+            else:
+                current[key] = updated_question[key]
+        conn.execute(f"UPDATE saved_quizzes SET quiz_json = {mark} WHERE id = {mark}", (_json_db(quiz), quiz_id))
+        conn.commit()
+        return True
+
+
+def quiz_at_attempt_start(quiz, started_at):
+    """Restore the wording, correction and illustration visible at the start."""
+    changes = quiz.get("presentation_history") or []
+    if not started_at or not changes:
+        return quiz
+    start = started_at if isinstance(started_at, datetime) else datetime.fromisoformat(started_at)
+    if start.tzinfo is None:  # SQLite timestamps are UTC.
+        start = start.replace(tzinfo=timezone.utc)
+    questions = [dict(q) for q in quiz["questions"]]
+    by_case = {q["case_id"]: q for q in questions}
+    for edit in reversed(changes):
+        if datetime.fromisoformat(edit["at"]) <= start:
+            break
+        question = by_case[edit["case_id"]]
+        for key, value in edit["previous"].items():
+            if value is None:
+                question.pop(key, None)
+            else:
+                question[key] = value
+    return {**quiz, "questions": questions}
 
 
 def delete_quiz(quiz_id: int) -> None:

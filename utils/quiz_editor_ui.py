@@ -1,0 +1,162 @@
+"""Trainer editing of the presentation of a saved question."""
+
+import base64
+from io import BytesIO
+import re
+
+import streamlit as st
+from PIL import Image, ImageOps
+
+from utils import cdpo_preassessment as cdpo
+from utils import database
+from utils.visual_hotspots import MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS
+
+
+_BLANK = re.compile(r"\[\s*(?:\.\.\.|…+)\s*\]")
+_STATE = "question_presentation_editor"
+
+
+def _uploaded_illustration(upload):
+    if not 0 < upload.size <= MAX_IMAGE_BYTES:
+        raise ValueError("Choisis un fichier image de 2 Mo maximum.")
+    try:
+        with Image.open(BytesIO(upload.getvalue()), formats=("PNG", "JPEG", "WEBP")) as source:
+            if source.width * source.height > MAX_IMAGE_PIXELS:
+                raise ValueError("L’image dépasse 6 millions de pixels. Réduis sa taille avant l’ajout.")
+            if getattr(source, "is_animated", False):
+                raise ValueError("Choisis une image fixe pour illustrer la question.")
+            image = ImageOps.exif_transpose(source)
+            image.thumbnail((1600, 1200), Image.Resampling.LANCZOS)
+            mode = "RGBA" if "A" in image.getbands() or "transparency" in image.info else "RGB"
+            image = image.convert(mode)
+            image.info.clear()
+            encoded = BytesIO()
+            image.save(encoded, format="WEBP", quality=90)
+    except (OSError, SyntaxError, Image.DecompressionBombError) as exc:
+        raise ValueError("Image illisible. Utilise un fichier PNG, JPEG ou WebP.") from exc
+    data = base64.b64encode(encoded.getvalue()).decode("ascii")
+    return "data:image/webp;base64," + data
+
+
+def _draft(original, prompt, explanation, upload, remove, caption, alt, is_pilot):
+    if not prompt.strip():
+        raise ValueError("Renseigne l’énoncé avant de continuer.")
+    original_text = original.get("question") or ""
+    if len(_BLANK.findall(original_text)) != len(_BLANK.findall(prompt)):
+        raise ValueError("Conserve le nombre de trous […] de la question pour que chaque réponse ait sa place.")
+
+    if is_pilot and original.get("type") == "fill_blank":
+        if prompt.count("[...]") != len(original["correct_answers"]):
+            raise ValueError("Garde un marqueur [...] pour chaque réponse du pré-assessment.")
+
+    updated = {**original, "question": prompt}
+    if explanation or "explanation" in original:
+        updated["explanation"] = explanation
+    if remove:
+        if upload:
+            raise ValueError("Décoche « Retirer l’illustration » pour utiliser le nouveau fichier.")
+        updated.pop("presentation_image", None)
+    else:
+        existing = original.get("presentation_image") or {}
+        data = _uploaded_illustration(upload) if upload else existing.get("data_url")
+        if data:
+            updated["presentation_image"] = {"data_url": data, "caption": caption, "alt": alt}
+        elif caption.strip() or alt.strip():
+            raise ValueError("Ajoute une illustration pour utiliser sa légende ou son texte alternatif.")
+    return updated
+
+
+def render_editor(quiz_id, render_generic):
+    """Loaded only when a trainer opens the editor for the selected history entry."""
+    if not st.toggle("Modifier une question", key=f"edit_quiz_{quiz_id}"):
+        st.session_state.pop(_STATE, None)
+        return
+    page = st.session_state.get(_STATE)
+    if not page or page["quiz_id"] != quiz_id:
+        quiz = database.load_quiz(quiz_id)
+        if not quiz or not quiz.get("questions"):
+            st.info("Ce quiz ne contient aucune question à modifier.")
+            return
+        page = {"quiz_id": quiz_id, "quiz": quiz, "revision": 0}
+        st.session_state[_STATE] = page
+
+    quiz = page["quiz"]
+    questions = quiz["questions"]
+    indexes = [i for i, question in enumerate(questions) if isinstance(question, dict)]
+    if not indexes:
+        st.info("Ce quiz ne contient aucune question à modifier.")
+        return
+    is_pilot = cdpo.is_prepared_pilot(quiz)
+    if is_pilot:
+        indexes.sort(key=lambda i: cdpo.CASE_IDS.index(questions[i]["case_id"]))
+    labels = {
+        index: f"Question {position} · {' '.join(str(questions[index].get('question', '')).split())[:110]}"
+        for position, index in enumerate(indexes, start=1)
+    }
+    index = st.selectbox("Question à modifier", indexes, format_func=labels.get,
+                         key=f"edit_question_{quiz_id}")
+    question = questions[index]
+    form_key = f"question_form_{quiz_id}_{index}_{page['revision']}"
+    if page.pop("saved", False):
+        st.success("Modification enregistrée pour les prochaines tentatives.")
+
+    with st.form(form_key):
+        prompt = st.text_area("Énoncé", value=question.get("question") or "",
+                              height=160, key=form_key + "_prompt")
+        explanation = st.text_area("Explication du corrigé", value=question.get("explanation") or "",
+                                   key=form_key + "_explanation")
+        image = question.get("presentation_image") or {}
+        with st.expander("Illustration d’accompagnement", expanded=bool(image)):
+            if question.get("type") == "image_hotspots":
+                st.caption("L’illustration accompagne la consigne. Les zones de réponse se trouvent sur l’image de l’exercice.")
+            upload = st.file_uploader("Ajouter ou remplacer l’illustration (2 Mo maximum)",
+                                      type=["png", "jpg", "jpeg", "webp"], key=form_key + "_upload")
+            caption = st.text_input("Légende", value=image.get("caption", ""), key=form_key + "_caption")
+            alt = st.text_input("Texte alternatif", value=image.get("alt", ""), key=form_key + "_alt")
+            remove = bool(image) and st.checkbox("Retirer l’illustration", key=form_key + "_remove")
+        preview_col, save_col = st.columns(2)
+        with preview_col:
+            preview = st.form_submit_button("Aperçu stagiaire")
+        with save_col:
+            save = st.form_submit_button("Enregistrer pour les prochaines tentatives", type="primary")
+
+    if preview or save:
+        try:
+            draft = _draft(question, prompt, explanation, upload, remove, caption, alt, is_pilot)
+            if preview:
+                page["preview"] = index, draft
+            elif draft == question:
+                st.info("La version enregistrée contient déjà ces modifications.")
+            elif database.save_question_presentation(quiz_id, index, question, draft):
+                page["revision"] += 1
+                questions[index] = draft
+                page["saved"] = True
+                page.pop("conflict", None)
+                page.pop("preview", None)
+                st.rerun()
+            else:
+                page["conflict"] = index
+        except ValueError as exc:
+            st.error(str(exc))
+            page.pop("preview", None)
+
+    if page.get("conflict") == index:
+        st.warning("Cette question a été mise à jour ou retirée pendant la modification. "
+                   "Copie tes modifications avant de recharger la dernière version.")
+        if st.button("Recharger la version enregistrée", key=form_key + "_reload"):
+            fresh = database.load_quiz(quiz_id)
+            if fresh and fresh.get("questions"):
+                page["quiz"] = fresh
+                page["revision"] += 1
+                page.pop("conflict", None)
+                page.pop("preview", None)
+            else:
+                st.session_state.pop(_STATE, None)
+            st.rerun()
+
+    if page.get("preview") and page["preview"][0] == index:
+        from utils.quiz_presentation import render_question_preview
+
+        st.markdown("#### Aperçu stagiaire")
+        render_question_preview(page["preview"][1], quiz=quiz, render_generic=render_generic,
+                                index=indexes.index(index) + 1)

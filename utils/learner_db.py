@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from functools import lru_cache
 from typing import Any, Dict, List, Optional
 
@@ -317,10 +318,16 @@ def start_or_resume_learner_attempt(learner_id, quiz_title):
         ).fetchone()
         if row:
             return int(row["id"])
-        cursor = conn.execute(
-            f"INSERT INTO quiz_attempts (learner_id, quiz_title) VALUES ({mark}, {mark})"
-            + (" RETURNING id" if pg else ""), (learner_id, quiz_title),
-        )
+        if pg:
+            cursor = conn.execute(
+                "INSERT INTO quiz_attempts (learner_id, quiz_title) VALUES (%s, %s) RETURNING id",
+                (learner_id, quiz_title),
+            )
+        else:
+            cursor = conn.execute(
+                "INSERT INTO quiz_attempts (learner_id, quiz_title, started_at) VALUES (?, ?, ?)",
+                (learner_id, quiz_title, datetime.now(timezone.utc).isoformat(sep=" ")),
+            )
         attempt_id = cursor.fetchone()["id"] if pg else cursor.lastrowid
         conn.commit()
         return int(attempt_id)

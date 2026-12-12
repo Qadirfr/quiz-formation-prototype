@@ -21,7 +21,7 @@ jobs:
       - name: Verify syntax of modified modules
         run: python -m compileall -q app.py interactive_demo_app.py utils/interactive_activities.py utils/interactive_templates.py utils/table_import.py utils/interactive_lot2.py utils/interactive_scenarios.py utils/scenario_templates.py utils/visual_hotspots.py utils/visual_templates.py
       - name: Run V24 regression tests (no database)
-        run: python -m pytest -q tests/test_interactive_activities.py tests/test_interactive_app_wiring.py tests/test_interactive_bulk_templates.py tests/test_interactive_demo_app.py tests/test_interactive_v23_smoke.py tests/test_interactive_lot2.py tests/test_interactive_bank_roundtrip.py tests/test_interactive_scenarios.py tests/test_scenario_v23_integration.py tests/test_visual_hotspots.py tests/test_visual_templates.py tests/test_visual_v23_integration.py tests/test_cdpo_preassessment.py tests/test_written_exam.py tests/test_enrolment.py
+        run: python -m pytest -q tests/test_interactive_activities.py tests/test_interactive_app_wiring.py tests/test_interactive_bulk_templates.py tests/test_interactive_demo_app.py tests/test_interactive_v23_smoke.py tests/test_interactive_lot2.py tests/test_interactive_bank_roundtrip.py tests/test_interactive_scenarios.py tests/test_scenario_v23_integration.py tests/test_visual_hotspots.py tests/test_visual_templates.py tests/test_visual_v23_integration.py tests/test_cdpo_preassessment.py tests/test_question_presentation.py tests/test_written_exam.py tests/test_enrolment.py
 
   private-learner-records:
     runs-on: ubuntu-latest
@@ -41,6 +41,6 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install pytest -r requirements.txt
-      - run: python -m pytest -q tests/test_enrolment_postgres.py
+      - run: python -m pytest -q tests/test_enrolment_postgres.py tests/test_question_presentation.py
         env:
           QUIZ_ACCESS_TEST_DSN: postgresql://postgres@127.0.0.1:5432/quiz_access_ci

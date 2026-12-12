@@ -21,12 +21,13 @@ def test_new_records_are_private_and_trainer_reports_include_legacy(monkeypatch)
         assert conn.execute("SELECT current_database() AS name").fetchone()["name"] == "quiz_access_ci"
         for role in ("anon", "authenticated"):
             conn.execute("CREATE ROLE " + role)
-    for init in (
+    initializers = (
         database.init_quiz_history_db,
         learner_db.init_learner_db,
         session_db.init_session_db,
         question_bank.init_question_bank_db,
-    ):
+    )
+    for init in initializers:
         init.cache_clear()
         init()
     with get_connection() as conn:
@@ -37,6 +38,38 @@ def test_new_records_are_private_and_trainer_reports_include_legacy(monkeypatch)
             .replace(r"\ir ../utils/enrol_schema.sql", (root / "utils/enrol_schema.sql").read_text())
         )
         conn.execute(migration)
+    # A worker can serve either role immediately after a restart. Its first
+    # query initializes physical tables while reports resolve through views.
+    for trainer in (True, False):
+        for init in initializers:
+            init.cache_clear()
+        with learner_records(trainer=trainer):
+            assert learner_db.get_attempts_summary() == []
+            assert database.list_saved_quizzes() == []
+            assert session_db.list_training_sessions() == []
+            assert question_bank.get_question_bank_stats()["total"] == 0
+            with get_connection() as conn:
+                assert not conn.execute("""
+                    SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                    WHERE n.nspname IN ('formation_stagiaires', 'formation_bilans')
+                      AND c.relname IN ('saved_quizzes', 'training_sessions', 'question_bank')
+                """).fetchone()
+    # Older workers could create empty shared-catalog tables in a learner
+    # schema. Reads and edits must always use the canonical catalog.
+    with get_connection() as conn:
+        for table in ("saved_quizzes", "training_sessions", "question_bank"):
+            conn.execute(f"CREATE TABLE formation_stagiaires.{table} (LIKE public.{table} INCLUDING ALL)")
+    question = {"type": "single_choice", "question": "Question du catalogue", "options": ["A", "B"]}
+    with learner_records(trainer=True):
+        quiz_id = database.save_quiz({"questions": [question]}, title="Quiz partagé")
+        assert question_bank.add_question_to_bank(question)
+        shared_session = session_db.create_training_session("Partagée", "PARTAGEE", [question])
+    with learner_records():
+        assert database.load_quiz(quiz_id)["questions"] == [question]
+        assert database.list_saved_quizzes()[0]["id"] == quiz_id
+        assert session_db.get_training_session(shared_session)["title"] == "Partagée"
+        assert session_db.list_training_sessions()[0]["id"] == shared_session
+        assert question_bank.get_question_bank_stats()["total"] == 1
     cohort_settings("CDPO", today(), today(), today(), ["pre"])
     code = invite("Camille", "camille", "CDPO")
     assert account("camille", code=code)

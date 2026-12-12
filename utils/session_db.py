@@ -34,8 +34,8 @@ def _json_display(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def _fetchall(sql: str, params: tuple = ()) -> List[Dict[str, Any]]:
-    with get_connection() as conn:
+def _fetchall(sql: str, params: tuple = (), *, catalog=False) -> List[Dict[str, Any]]:
+    with get_connection(catalog=catalog) as conn:
         if _pg():
             with conn.cursor() as cur:
                 cur.execute(sql, params)
@@ -47,7 +47,7 @@ def _fetchall(sql: str, params: tuple = ()) -> List[Dict[str, Any]]:
 @lru_cache(maxsize=1)
 def init_session_db() -> None:
     if _pg():
-        with get_connection() as conn:
+        with get_connection(catalog=True) as conn:
             with conn.cursor() as cur:
                 cur.execute("""
                     CREATE TABLE IF NOT EXISTS training_sessions (
@@ -95,7 +95,7 @@ def init_session_db() -> None:
             conn.commit()
         return
 
-    with get_connection() as conn:
+    with get_connection(catalog=True) as conn:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS training_sessions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -154,7 +154,7 @@ def create_training_session(title: str, access_code: str, questions: List[Dict[s
     init_session_db()
     clean_code = access_code.strip().upper() or generate_session_code("SESSION")
     if _pg():
-        with get_connection() as conn:
+        with get_connection(catalog=True) as conn:
             with conn.cursor() as cur:
                 cur.execute("""
                     INSERT INTO training_sessions (title, access_code, mode, source, status, current_question_index, show_correction, questions_json)
@@ -164,7 +164,7 @@ def create_training_session(title: str, access_code: str, questions: List[Dict[s
                 row = cur.fetchone()
             conn.commit()
         return int(row["id"])
-    with get_connection() as conn:
+    with get_connection(catalog=True) as conn:
         cursor = conn.execute("""
             INSERT INTO training_sessions (title, access_code, mode, source, status, current_question_index, show_correction, questions_json)
             VALUES (?, ?, ?, ?, 'waiting', 0, 0, ?)
@@ -181,14 +181,14 @@ def list_training_sessions(limit: int = 100) -> List[Dict[str, Any]]:
             FROM training_sessions
             ORDER BY created_at DESC, id DESC
             LIMIT %s
-        """, (limit,))
+        """, (limit,), catalog=True)
     else:
         rows = _fetchall("""
             SELECT id, title, access_code, mode, source, status, current_question_index, show_correction, created_at, closed_at
             FROM training_sessions
             ORDER BY datetime(created_at) DESC, id DESC
             LIMIT ?
-        """, (limit,))
+        """, (limit,), catalog=True)
     for r in rows:
         r["show_correction"] = bool(r.get("show_correction"))
     return rows
@@ -199,7 +199,7 @@ def find_sessions_with_pilot_cases():
     mark = "%s" if _pg() else "?"
     rows = _fetchall(
         f"SELECT questions_json FROM training_sessions WHERE CAST(questions_json AS TEXT) LIKE {mark} ORDER BY id DESC",
-        ("%CDPO-PRE-M-%",),
+        ("%CDPO-PRE-M-%",), catalog=True,
     )
     return [_session_from_row(row)["questions"] for row in rows]
 
@@ -222,12 +222,12 @@ def _session_from_row(row: Any) -> Dict[str, Any]:
 def get_training_session(session_id: int) -> Optional[Dict[str, Any]]:
     init_session_db()
     if _pg():
-        with get_connection() as conn:
+        with get_connection(catalog=True) as conn:
             with conn.cursor() as cur:
                 cur.execute("SELECT * FROM training_sessions WHERE id = %s", (session_id,))
                 row = cur.fetchone()
         return _session_from_row(row) if row else None
-    with get_connection() as conn:
+    with get_connection(catalog=True) as conn:
         row = conn.execute("SELECT * FROM training_sessions WHERE id = ?", (session_id,)).fetchone()
     return _session_from_row(row) if row else None
 
@@ -236,12 +236,12 @@ def get_training_session_by_code(access_code: str) -> Optional[Dict[str, Any]]:
     init_session_db()
     clean_code = access_code.strip().upper()
     if _pg():
-        with get_connection() as conn:
+        with get_connection(catalog=True) as conn:
             with conn.cursor() as cur:
                 cur.execute("SELECT * FROM training_sessions WHERE upper(access_code) = %s", (clean_code,))
                 row = cur.fetchone()
         return _session_from_row(row) if row else None
-    with get_connection() as conn:
+    with get_connection(catalog=True) as conn:
         row = conn.execute("SELECT * FROM training_sessions WHERE upper(access_code) = ?", (clean_code,)).fetchone()
     return _session_from_row(row) if row else None
 
@@ -252,7 +252,7 @@ def update_session_status(session_id: int, status: str) -> None:
     if status not in {"waiting", "live", "paused", "closed"}:
         raise ValueError("Statut de session invalide.")
     if _pg():
-        with get_connection() as conn:
+        with get_connection(catalog=True) as conn:
             with conn.cursor() as cur:
                 if status == "closed":
                     cur.execute("UPDATE training_sessions SET status = %s, closed_at = now() WHERE id = %s", (status, session_id))
@@ -260,7 +260,7 @@ def update_session_status(session_id: int, status: str) -> None:
                     cur.execute("UPDATE training_sessions SET status = %s WHERE id = %s", (status, session_id))
             conn.commit()
         return
-    with get_connection() as conn:
+    with get_connection(catalog=True) as conn:
         if status == "closed":
             conn.execute("UPDATE training_sessions SET status = ?, closed_at = CURRENT_TIMESTAMP WHERE id = ?", (status, session_id))
         else:
@@ -276,12 +276,12 @@ def update_session_position(session_id: int, current_question_index: int) -> Non
     max_index = max(0, len(session.get("questions", [])) - 1)
     idx = max(0, min(int(current_question_index), max_index))
     if _pg():
-        with get_connection() as conn:
+        with get_connection(catalog=True) as conn:
             with conn.cursor() as cur:
                 cur.execute("UPDATE training_sessions SET current_question_index = %s WHERE id = %s", (idx, session_id))
             conn.commit()
         return
-    with get_connection() as conn:
+    with get_connection(catalog=True) as conn:
         conn.execute("UPDATE training_sessions SET current_question_index = ? WHERE id = ?", (idx, session_id))
         conn.commit()
 
@@ -289,12 +289,12 @@ def update_session_position(session_id: int, current_question_index: int) -> Non
 def set_session_show_correction(session_id: int, show_correction: bool) -> None:
     init_session_db()
     if _pg():
-        with get_connection() as conn:
+        with get_connection(catalog=True) as conn:
             with conn.cursor() as cur:
                 cur.execute("UPDATE training_sessions SET show_correction = %s WHERE id = %s", (bool(show_correction), session_id))
             conn.commit()
         return
-    with get_connection() as conn:
+    with get_connection(catalog=True) as conn:
         conn.execute("UPDATE training_sessions SET show_correction = ? WHERE id = ?", (1 if show_correction else 0, session_id))
         conn.commit()
 

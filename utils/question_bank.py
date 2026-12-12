@@ -39,8 +39,8 @@ def _json_load(value: Any) -> Any:
         return value
 
 
-def _fetchall(sql: str, params: tuple = ()) -> List[Dict[str, Any]]:
-    with get_connection() as conn:
+def _fetchall(sql: str, params: tuple = (), *, catalog=True) -> List[Dict[str, Any]]:
+    with get_connection(catalog=catalog) as conn:
         if _pg():
             with conn.cursor() as cur:
                 cur.execute(sql, params)
@@ -52,7 +52,7 @@ def _fetchall(sql: str, params: tuple = ()) -> List[Dict[str, Any]]:
 @lru_cache(maxsize=1)
 def init_question_bank_db() -> None:
     if _pg():
-        with get_connection() as conn:
+        with get_connection(catalog=True) as conn:
             with conn.cursor() as cur:
                 cur.execute("""
                     CREATE TABLE IF NOT EXISTS question_bank (
@@ -76,7 +76,7 @@ def init_question_bank_db() -> None:
             conn.commit()
         return
 
-    with get_connection() as conn:
+    with get_connection(catalog=True) as conn:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS question_bank (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -186,7 +186,7 @@ def add_question_to_bank(
     )
 
     if _pg():
-        with get_connection() as conn:
+        with get_connection(catalog=True) as conn:
             with conn.cursor() as cur:
                 cur.execute("""
                     INSERT INTO question_bank (
@@ -203,7 +203,7 @@ def add_question_to_bank(
             conn.commit()
         return row is not None
 
-    with get_connection() as conn:
+    with get_connection(catalog=True) as conn:
         cursor = conn.execute("""
             INSERT OR IGNORE INTO question_bank (
                 question_hash, source_quiz_id, source_quiz_title,
@@ -431,7 +431,7 @@ def get_learner_weaknesses(email: str, limit: int = 5) -> Dict[str, List[str]]:
                 GROUP BY COALESCE(NULLIF(la.domain, ''), 'Non classé')
                 ORDER BY wrong_count DESC
                 LIMIT %s
-            """, (clean_email, limit))
+            """, (clean_email, limit), catalog=False)
             cognitive_rows = _fetchall("""
                 SELECT COALESCE(NULLIF(la.cognitive_level, ''), 'Non renseigné') AS label,
                        COUNT(*) AS wrong_count
@@ -442,7 +442,7 @@ def get_learner_weaknesses(email: str, limit: int = 5) -> Dict[str, List[str]]:
                 GROUP BY COALESCE(NULLIF(la.cognitive_level, ''), 'Non renseigné')
                 ORDER BY wrong_count DESC
                 LIMIT %s
-            """, (clean_email, limit))
+            """, (clean_email, limit), catalog=False)
         else:
             domain_rows = _fetchall("""
                 SELECT COALESCE(NULLIF(la.domain, ''), 'Non classé') AS label,
@@ -454,7 +454,7 @@ def get_learner_weaknesses(email: str, limit: int = 5) -> Dict[str, List[str]]:
                 GROUP BY COALESCE(NULLIF(la.domain, ''), 'Non classé')
                 ORDER BY wrong_count DESC
                 LIMIT ?
-            """, (clean_email, limit))
+            """, (clean_email, limit), catalog=False)
             cognitive_rows = _fetchall("""
                 SELECT COALESCE(NULLIF(la.cognitive_level, ''), 'Non renseigné') AS label,
                        COUNT(*) AS wrong_count
@@ -465,7 +465,7 @@ def get_learner_weaknesses(email: str, limit: int = 5) -> Dict[str, List[str]]:
                 GROUP BY COALESCE(NULLIF(la.cognitive_level, ''), 'Non renseigné')
                 ORDER BY wrong_count DESC
                 LIMIT ?
-            """, (clean_email, limit))
+            """, (clean_email, limit), catalog=False)
     except Exception:
         return {"domains": [], "cognitive_levels": []}
 
@@ -933,7 +933,7 @@ def init_question_bank_db() -> None:
     Elle crée les nouvelles colonnes si la table existe déjà.
     """
     if _pg():
-        with get_connection() as conn:
+        with get_connection(catalog=True) as conn:
             with conn.cursor() as cur:
                 cur.execute("""
                     CREATE TABLE IF NOT EXISTS question_bank (
@@ -960,7 +960,7 @@ def init_question_bank_db() -> None:
                 cur.execute("ALTER TABLE question_bank ADD COLUMN IF NOT EXISTS question_set_type text")
         return
 
-    with get_connection() as conn:
+    with get_connection(catalog=True) as conn:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS question_bank (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1028,7 +1028,7 @@ def add_question_to_bank(question, source_quiz_id=None, source_quiz_title="") ->
     )
 
     if _pg():
-        with get_connection() as conn:
+        with get_connection(catalog=True) as conn:
             with conn.cursor() as cur:
                 cur.execute("""
                     INSERT INTO question_bank (
@@ -1045,7 +1045,7 @@ def add_question_to_bank(question, source_quiz_id=None, source_quiz_title="") ->
                 row = cur.fetchone()
         return row is not None
 
-    with get_connection() as conn:
+    with get_connection(catalog=True) as conn:
         cursor = conn.execute("""
             INSERT OR IGNORE INTO question_bank (
                 question_hash, source_quiz_id, source_quiz_title,
@@ -1472,7 +1472,7 @@ def apply_safe_cdpo_question_migration(
         + uuid.uuid4().hex[:8]
     )
 
-    with get_connection() as conn:
+    with get_connection(catalog=True) as conn:
         try:
             _ensure_question_schema_migration_log(conn)
 
@@ -2110,7 +2110,7 @@ def apply_cdpo_completion_patch(
         + uuid.uuid4().hex[:8]
     )
 
-    with get_connection() as conn:
+    with get_connection(catalog=True) as conn:
         try:
             _ensure_question_schema_migration_log(conn)
             if _pg():

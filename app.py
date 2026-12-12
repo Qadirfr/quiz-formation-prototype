@@ -66,6 +66,7 @@ from utils.visual_templates import (
 from utils.export_utils import quiz_to_csv_bytes, quiz_to_json_bytes, quiz_to_markdown, quiz_to_markdown_bytes
 from utils.file_reader import clean_training_text, read_uploaded_file
 from utils import cdpo_preassessment as cdpo
+from utils.quiz_presentation import render_presentation_image
 from utils.learner_db import (
     get_learner_attempt,
     start_or_resume_learner_attempt,
@@ -338,6 +339,11 @@ h3 { font-weight: 800 !important; }
 [data-testid="stMarkdownContainer"] li {
     color: var(--qa-text);
     line-height: 1.55;
+}
+
+[class*="st-key-quiz_text_"] [data-testid="stMarkdownContainer"] p,
+[class*="st-key-quiz_text_"] [data-testid="stMarkdownContainer"] li {
+    white-space: pre-wrap;
 }
 
 /* Containers */
@@ -2242,7 +2248,8 @@ def render_attempt_report(attempt: Dict[str, Any], details: List[Dict[str, Any]]
                 f"Q{answer['question_index']} — Auto-évaluation — "
                 f"{answer.get('domain') or 'Non classé'}",
                 expanded=False,
-            ):
+            ), st.container(key=f"quiz_text_self_{attempt['id']}_{answer['question_index']}"):
+                render_presentation_image((answer.get("question_snapshot_json") or {}).get("presentation_image"))
                 st.write(answer.get("question_text", ""))
                 if isinstance(values, dict) and values:
                     for key, value in values.items():
@@ -2268,7 +2275,7 @@ def render_attempt_report(attempt: Dict[str, Any], details: List[Dict[str, Any]]
         with st.expander(
             f"Q{answer['question_index']} — {label} — {answer.get('domain') or 'Non classé'} — score {round(float(answer.get('score') or 0), 2)}",
             expanded=ok is False,
-        ):
+        ), st.container(key=f"quiz_text_report_{attempt['id']}_{answer['question_index']}"):
             snapshot = answer.get("question_snapshot_json") or {}
             render_question_context_and_media(snapshot)
             st.write(answer["question_text"])
@@ -2294,6 +2301,12 @@ def render_attempt_report(attempt: Dict[str, Any], details: List[Dict[str, Any]]
             else:
                 box(answer.get("selected_feedback") or "Réponse à corriger manuellement.")
                 st.info(answer.get("correct_feedback") or answer.get("explanation") or "Aucune correction automatique disponible.")
+
+            # A choice-specific message may accompany the trainer’s general explanation.
+            explanation = answer.get("explanation") or ""
+            feedback = answer.get("correct_feedback") or ""
+            if explanation and feedback and explanation not in feedback:
+                st.markdown(explanation)
 
             if snapshot.get("type") == "image_hotspots":
                 raw_answer = answer.get("user_answer_json") or "{}"
@@ -2324,13 +2337,8 @@ def login_screen() -> None:
     pilot_link = st.query_params.get("pilote") == "cdpo"
     if pilot_link:
         st.subheader("CDPO Pre-assessment · Test apprenant")
-        try:
-            count = len(cdpo.questions())
-        except cdpo.PilotUnavailable as exc:
-            st.warning(str(exc))
-        else:
-            st.success(f"Pré-assessment disponible · {count} questions · 30 minutes indicatives.")
-            st.caption("Connecte-toi puis sélectionne « Tester le pré-assessment CDPO » dans « Quiz préparé ».")
+        st.caption(f"{len(cdpo.CASE_IDS)} questions · 30 minutes indicatives. "
+                   "Connecte-toi puis sélectionne « Tester le pré-assessment CDPO » dans « Quiz préparé ».")
 
     col_learner, col_trainer = st.columns(2)
 
@@ -2521,6 +2529,7 @@ def render_question_context_and_media(question: Dict[str, Any]) -> None:
 
     if question.get("type") != "image_hotspots":
         render_question_media(top_media)
+    render_presentation_image(question.get("presentation_image"))
 
 
 def render_creator_question(question: Dict[str, Any], index: int) -> None:
@@ -2761,33 +2770,36 @@ def render_interactive_preview(question: Dict[str, Any], preview_key: str) -> No
 
 
 def render_test_question(
-    question: Dict[str, Any], index: int, attempt_id: Optional[int] = None
+    question: Dict[str, Any], index: int, attempt_id: Optional[int] = None,
+    *, preview_key: Optional[str] = None,
 ) -> Any:
     qtype = question.get("type", "")
     st.markdown(f"### Question {index}")
-    render_question_context_and_media(question)
-    if is_point_allocation_question(question) or is_priority_ranking_question(question):
-        st.markdown(structured_activity_prompt_text(question))
-    elif is_fill_blank_question(question):
-        st.markdown(fill_blank_prompt_text(question))
-    elif is_self_assessment_question(question):
-        st.markdown(self_assessment_prompt_text(question))
-    elif is_ordering_question(question):
-        st.markdown(ordering_prompt_text(question))
-    else:
-        st.markdown(question.get("question", ""))
+    widget_index = f"{preview_key}_{index}" if preview_key else index
+    with st.container(key=f"quiz_text_{attempt_id or 'preview'}_{widget_index}"):
+        render_question_context_and_media(question)
+        if is_point_allocation_question(question) or is_priority_ranking_question(question):
+            st.markdown(structured_activity_prompt_text(question))
+        elif is_fill_blank_question(question):
+            st.markdown(fill_blank_prompt_text(question))
+        elif is_self_assessment_question(question):
+            st.markdown(self_assessment_prompt_text(question))
+        elif is_ordering_question(question):
+            st.markdown(ordering_prompt_text(question))
+        else:
+            st.markdown(question.get("question", ""))
 
     options = question.get("options") or []
     pairs = question.get("pairs") or []
 
     if qtype == "image_hotspots":
         return render_visual(
-            question, f"attempt_{attempt_id or 'preview'}_question_{index}_visual"
+            question, f"attempt_{attempt_id or 'preview'}_question_{widget_index}_visual"
         )
 
     if qtype == "branching_scenario":
         return render_scenario(
-            question, f"attempt_{attempt_id or 'preview'}_question_{index}_scenario"
+            question, f"attempt_{attempt_id or 'preview'}_question_{widget_index}_scenario"
         )
 
     if is_priority_ranking_question(question) and can_render_ordering(
@@ -2796,14 +2808,14 @@ def render_test_question(
         return render_priority_cards(
             question,
             extract_activity_items(question),
-            f"attempt_{attempt_id or 'preview'}_question_{index}_priority",
+            f"attempt_{attempt_id or 'preview'}_question_{widget_index}_priority",
         )
 
     if is_point_allocation_question(question) and has_interactive_card_activity(question):
         return render_point_budget(
             question,
             extract_activity_items(question),
-            f"attempt_{attempt_id or 'preview'}_question_{index}_budget",
+            f"attempt_{attempt_id or 'preview'}_question_{widget_index}_budget",
         )
 
     if is_fill_blank_question(question) and can_render_word_bank(
@@ -2812,7 +2824,7 @@ def render_test_question(
         return render_word_bank_tokens(
             parse_word_bank(question.get("word_bank")),
             fill_blank_count(question),
-            f"attempt_{attempt_id or 'preview'}_question_{index}_words",
+            f"attempt_{attempt_id or 'preview'}_question_{widget_index}_words",
         )
 
     if is_point_allocation_question(question):
@@ -2829,14 +2841,14 @@ def render_test_question(
                 max_value=max(total_points, 0),
                 value=0,
                 step=1,
-                key=f"point_allocation_{index}_{item.get('label')}",
+                key=f"point_allocation_{widget_index}_{item.get('label')}",
             )
         used = sum(int(value or 0) for value in allocations.values())
         if total_points:
             st.caption(f"Total réparti : {used} / {total_points}")
         justification = st.text_area(
             "Justifie ton arbitrage",
-            key=f"point_allocation_justification_{index}",
+            key=f"point_allocation_justification_{widget_index}",
             height=150,
         )
         return {
@@ -2870,13 +2882,13 @@ def render_test_question(
                 format_func=lambda value, mapping=display: (
                     "Choisir…" if not value else mapping.get(value, value)
                 ),
-                key=f"priority_ranking_{index}_{position_index}",
+                key=f"priority_ranking_{widget_index}_{position_index}",
             )
             if selected:
                 ranking.append(selected)
         justification = st.text_area(
             "Justifie ton arbitrage",
-            key=f"priority_ranking_justification_{index}",
+            key=f"priority_ranking_justification_{widget_index}",
             height=150,
         )
         return {
@@ -2888,7 +2900,7 @@ def render_test_question(
         max_words = int(question.get("max_words") or 0)
         response = st.text_area(
             "Votre réponse rédigée",
-            key=f"long_answer_{index}",
+            key=f"long_answer_{widget_index}",
             height=280,
             placeholder="Rédigez votre réponse de manière structurée...",
         )
@@ -2906,7 +2918,7 @@ def render_test_question(
         if count <= 0:
             return st.text_input(
                 "Ta réponse",
-                key=f"fill_blank_fallback_{index}",
+                key=f"fill_blank_fallback_{widget_index}",
             )
 
         st.caption(
@@ -2916,7 +2928,7 @@ def render_test_question(
         for blank_index in range(1, count + 1):
             answers[str(blank_index)] = st.text_input(
                 f"Réponse [{blank_index}]",
-                key=f"fill_blank_{index}_{blank_index}",
+                key=f"fill_blank_{widget_index}_{blank_index}",
             )
         return answers
 
@@ -2928,7 +2940,7 @@ def render_test_question(
             )
             return st.text_input(
                 "Votre auto-évaluation",
-                key=f"self_assessment_fallback_{index}",
+                key=f"self_assessment_fallback_{widget_index}",
             )
 
         st.caption(
@@ -2949,7 +2961,7 @@ def render_test_question(
                 f"{item.get('label')}. {item.get('text')}",
                 options=[0, 1, 2, 3, 4, 5],
                 format_func=lambda v, mapping=labels: mapping[v],
-                key=f"self_assessment_{index}_{item.get('label')}",
+                key=f"self_assessment_{widget_index}_{item.get('label')}",
             )
             if value:
                 answers[str(item.get("label") or "").upper()] = value
@@ -2964,12 +2976,12 @@ def render_test_question(
             )
             return st.text_input(
                 "Ton ordre (exemple : ABCDE)",
-                key=f"ordering_fallback_{index}",
+                key=f"ordering_fallback_{widget_index}",
             )
 
         if can_render_ordering(items):
             return render_ordering_cards(
-                items, f"attempt_{attempt_id or 'preview'}_question_{index}_ordering_cards"
+                items, f"attempt_{attempt_id or 'preview'}_question_{widget_index}_ordering_cards"
             )
 
         labels = [str(item.get("label") or "").upper() for item in items]
@@ -2987,7 +2999,7 @@ def render_test_question(
                 format_func=lambda value, mapping=display: (
                     "Choisir…" if not value else mapping.get(value, value)
                 ),
-                key=f"ordering_{index}_{position}",
+                key=f"ordering_{widget_index}_{position}",
             )
             if selected:
                 answer.append(selected)
@@ -2998,7 +3010,7 @@ def render_test_question(
         selected = st.radio(
             "Choisis une réponse",
             options=display_options,
-            key=f"test_answer_{index}",
+            key=f"test_answer_{widget_index}",
         )
         if selected:
             return selected.split(".", 1)[0].strip()
@@ -3007,7 +3019,7 @@ def render_test_question(
     if qtype == "matching" and pairs:
         if can_render_matching(pairs):
             return render_matching_cards(
-                pairs, f"attempt_{attempt_id or 'preview'}_question_{index}_matching_cards"
+                pairs, f"attempt_{attempt_id or 'preview'}_question_{widget_index}_matching_cards"
             )
         right_options = [p.get("right", "") for p in pairs]
         given = {}
@@ -3016,14 +3028,14 @@ def render_test_question(
             given[left] = st.selectbox(
                 f"Associer : {left}",
                 options=[""] + right_options,
-                key=f"matching_{index}_{left}",
+                key=f"matching_{widget_index}_{left}",
             )
         return given
 
     if qtype == "short_answer":
-        return st.text_area("Ta réponse", key=f"short_answer_{index}", height=120)
+        return st.text_area("Ta réponse", key=f"short_answer_{widget_index}", height=120)
 
-    return st.text_input("Ta réponse", key=f"generic_answer_{index}")
+    return st.text_input("Ta réponse", key=f"generic_answer_{widget_index}")
 
 
 def render_session_question(
@@ -4808,7 +4820,7 @@ Pour une image, renseigne `media_url`, puis éventuellement `media_caption` et `
             selected_attempt_index = st.selectbox(
                 "Choisir une tentative à afficher",
                 options=list(range(len(attempts))),
-                format_func=lambda i: labels[i],
+                format_func=labels.__getitem__,
                 key="trainer_result_attempt_select",
             )
 
@@ -4833,9 +4845,12 @@ Pour une image, renseigne `media_url`, puis éventuellement `media_caption` et `
             selected_index = st.selectbox(
                 "Quiz sauvegardés",
                 options=list(range(len(saved_quizzes))),
-                format_func=lambda i: labels[i],
+                format_func=labels.__getitem__,
             )
             selected = saved_quizzes[selected_index]
+
+            from utils.quiz_editor_ui import render_editor
+            render_editor(selected["id"], render_test_question)
 
             col_load, col_delete = st.columns(2)
             with col_load:
@@ -6652,7 +6667,7 @@ Pour une image, renseigne `media_url`, puis éventuellement `media_caption` et `
                 selected_index = st.selectbox(
                     "Quiz à utiliser",
                     options=list(range(len(saved_quizzes))),
-                    format_func=lambda i: labels[i],
+                    format_func=labels.__getitem__,
                     key="session_saved_quiz_select",
                 )
                 selected_quiz_row = saved_quizzes[selected_index]
@@ -6837,11 +6852,12 @@ def render_cdpo_pilot(learner):
     import streamlit.components.v1 as components
 
     attempt_id = st.session_state.get("cdpo_pilot_attempt")
+    source = None
     if not attempt_id:
         if not st.button("Tester le pré-assessment CDPO", type="primary", key="start_cdpo"):
             return False
         try:
-            cdpo.questions()
+            source = cdpo.prepared_source()
         except cdpo.PilotUnavailable as exc:
             st.info(str(exc))
             return True
@@ -6860,14 +6876,24 @@ def render_cdpo_pilot(learner):
         render_attempt_report(attempt, get_attempt_answers(attempt_id), show_learner=False)
         return True
 
+    pinned = st.session_state.get("cdpo_attempt_questions")
+    if not pinned or pinned[0] != attempt_id:
+        try:
+            items = cdpo.questions(started_at=attempt["started_at"], source=source)
+        except cdpo.PilotUnavailable as exc:
+            st.info(str(exc))
+            return True
+        st.session_state.cdpo_attempt_questions = (attempt_id, items)
+    else:
+        items = pinned[1]
     widget = components.declare_component("cdpo_pilot", path=str(cdpo.WIDGET))
-    submission = widget(attempt_id=attempt_id, questions=cdpo.public_questions(),
+    submission = widget(attempt_id=attempt_id, questions=cdpo.public_questions(items),
                         key=f"cdpo_pilot_{attempt_id}", default=None)
     if submission is not None:
         try:
             if not isinstance(submission, dict) or submission.get("attempt_id") != attempt_id:
                 raise ValueError("Vérifie que la tentative ouverte est la bonne.")
-            results = cdpo.grade(submission.get("answers"))
+            results = cdpo.grade(submission.get("answers"), items)
             submit_graded_attempt(attempt_id, learner["id"], cdpo.TITLE, results,
                                   recommendation_from_percentage)
         except ValueError as exc:
@@ -7314,7 +7340,7 @@ def learner_app(account=None) -> None:
                 selected_index = st.selectbox(
                     "Quiz disponible",
                     options=list(range(len(saved_quizzes))),
-                    format_func=lambda i: labels[i],
+                    format_func=labels.__getitem__,
                     key="learner_quiz_select",
                 )
                 selected = saved_quizzes[selected_index]
@@ -7507,7 +7533,7 @@ def learner_app(account=None) -> None:
                 selected_attempt_index = st.selectbox(
                     "Choisir une tentative à afficher",
                     options=list(range(len(attempts))),
-                    format_func=lambda i: labels[i],
+                    format_func=labels.__getitem__,
                     key="learner_result_attempt_select_v21_3",
                 )
 

@@ -9,6 +9,7 @@ let storageKey;
 let state;
 let parentOrigin;
 let submission = 0;
+let previewNumber = null;
 const clean = () => ({screen:"intro", index:0, answers:questions.map(() => ({unknown:false, values:[]}))});
 function resume() {
   try {
@@ -20,7 +21,7 @@ function resume() {
   return clean();
 }
 
-function save() { try { sessionStorage.setItem(storageKey, JSON.stringify(state)); } catch {} }
+function save() { if (previewNumber !== null) return; try { sessionStorage.setItem(storageKey, JSON.stringify(state)); } catch {} }
 const esc = value => String(value).replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 function complete(q,a) {
   if (a.unknown) return true;
@@ -74,11 +75,25 @@ function mapTiles() {
     return '<button type="button" class="tile" data-jump="'+i+'" aria-label="'+esc("Question "+(i+1)+", "+labels[q.mode]+", "+status)+'"><b>'+(i+1)+' · '+esc(labels[q.mode])+'</b><small>'+status+'</small></button>';
   }).join('')+'</div>';
 }
+function illustration(q) {
+  const img = q.presentation_image;
+  if (!img || typeof img.data_url !== "string" ||
+      !/^data:image\/(?:png|jpeg|webp);base64,/.test(img.data_url)) return "";
+  return '<figure class="illustration"><img src="'+esc(img.data_url)+'" alt="'+esc(img.alt || "")+'">'+
+    (img.caption ? '<figcaption>'+esc(img.caption)+'</figcaption>' : '')+'</figure>';
+}
 function test() {
   const i=state.index,q=questions[i],a=state.answers[i];
-  return '<div class="navrow"><span class="testtitle">CDPO Pre-assessment</span><span class="soft">Question '+(i+1)+' sur '+questions.length+'</span></div><div class="bar" aria-hidden="true"><span style="width:'+((i+1)*100/questions.length)+'%"></span></div>'+
-  '<section class="card"><p class="eyebrow">'+esc(labels[q.mode])+'</p><h1 class="question" data-heading tabindex="-1">'+esc(q.prompt)+'</h1><p class="instruction">'+esc(guides[q.mode])+'</p>'+questionFields(q,a)+
-  '<div class="unknown">'+button("unknown","Je ne sais pas encore","quiet",'aria-pressed="'+a.unknown+'"')+'</div><div class="controls navrow">'+button("previous","Précédente","quiet",i===0?"disabled":"")+button("next",i===questions.length-1?"Revoir mes réponses":"Suivante","button",complete(q,a)?"":"disabled")+'</div>'+(tally()===questions.length && i<questions.length-1?'<div class="actions">'+button('review','Revenir à la relecture','quiet')+'</div>':'')+'</section><details><summary>Aller à une question</summary>'+mapTiles()+'</details>';
+  const preview=previewNumber !== null;
+  const number=preview ? previewNumber : i+1;
+  const heading='<div class="navrow"><span class="testtitle">CDPO Pre-assessment</span><span class="soft">Question '+number+
+    (preview ? '' : ' sur '+questions.length)+'</span></div>';
+  const bar=preview ? '' : '<div class="bar" aria-hidden="true"><span style="width:'+((i+1)*100/questions.length)+'%"></span></div>';
+  const body='<section class="card"><p class="eyebrow">'+esc(labels[q.mode])+'</p><h1 class="question" data-heading tabindex="-1">'+esc(q.prompt)+'</h1>'+
+    illustration(q)+'<p class="instruction">'+esc(guides[q.mode])+'</p>'+questionFields(q,a)+
+    '<div class="unknown">'+button("unknown","Je ne sais pas encore","quiet",'aria-pressed="'+a.unknown+'"')+'</div>';
+  if (preview) return heading+body+'</section>';
+  return heading+bar+body+'<div class="controls navrow">'+button("previous","Précédente","quiet",i===0?"disabled":"")+button("next",i===questions.length-1?"Revoir mes réponses":"Suivante","button",complete(q,a)?"":"disabled")+'</div>'+(tally()===questions.length && i<questions.length-1?'<div class="actions">'+button('review','Revenir à la relecture','quiet')+'</div>':'')+'</section><details><summary>Aller à une question</summary>'+mapTiles()+'</details>';
 }
 function review() {
   const n=tally(), left=questions.length-n;
@@ -103,7 +118,7 @@ root.addEventListener("click",e=>{
   if(b.hasAttribute("data-jump"))return navigate("test",Number(b.dataset.jump));
   if(act==="start")return navigate("test",0);
   if(act==="review" && tally()===questions.length)return navigate("review");
-  if(act==="submit" && tally()===questions.length){
+  if(previewNumber === null && act==="submit" && tally()===questions.length){
     b.disabled = true;
     b.textContent = "Enregistrement…";
     submission += 1;
@@ -146,7 +161,13 @@ window.addEventListener("message", event => {
   if (event.source !== window.parent || event.data?.type !== "streamlit:render") return;
   const args = event.data.args;
   parentOrigin = event.origin;
-  if (attemptId !== args.attempt_id) {
+  if (args.preview === true) {
+    previewNumber = args.number;
+    questions = args.questions;
+    state = clean();
+    state.screen = "test";
+  } else if (attemptId !== args.attempt_id) {
+    previewNumber = null;
     attemptId = args.attempt_id;
     questions = args.questions;
     storageKey = "cdpo-draft-" + attemptId;

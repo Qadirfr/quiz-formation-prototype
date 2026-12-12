@@ -6,7 +6,7 @@ from utils import cdpo_preassessment as cdpo
 from utils import learner_db as db
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def sample_questions(monkeypatch):
     # Données fictives : les questions de formation corrigées restent dans le quiz préparé.
     modes = ["single", "sort", "image", "multiple", "match", "fill", "order"]
@@ -38,7 +38,7 @@ def solved():
     return [{"unknown": False, "values": q["key"].copy()} for q in cdpo.questions()]
 
 
-def test_question_set_and_scoring():
+def test_question_set_and_scoring(sample_questions):
     questions = cdpo.questions()
     assert len(questions) == 20
     assert len({q["mode"] for q in questions}) == 7
@@ -55,7 +55,7 @@ def test_question_set_and_scoring():
         cdpo.grade(answers)
 
 
-def test_submission_atomic_owned_and_idempotent(pilot):
+def test_submission_atomic_owned_and_idempotent(pilot, sample_questions):
     learner_id = pilot["id"]
     def start(_):
         return db.start_or_resume_learner_attempt(learner_id, cdpo.TITLE)
@@ -79,3 +79,49 @@ def test_submission_atomic_owned_and_idempotent(pilot):
     assert len(db.get_attempt_answers(a)) == 20
     assert len(db.get_progress_answers_for_learner_email(pilot["email"])) == 20
     assert start(None) != a
+
+def test_trainer_edits_visible_only_to_new_attempts(pilot):
+    from utils import database
+
+    database.init_quiz_history_db.cache_clear()
+    original = {
+        "type": "single_choice", "question": "Avant", "explanation": "Premier corrigé",
+        "domain": "1", "subdomain": "Cas", "learning_objective": "Choisir",
+        "cognitive_level": "Application", "competency": "Qualifier",
+        "options": ["A", "B"], "correct_answer": "A",
+    }
+    quiz = {"questions": [{**original, "case_id": c} for c in cdpo.CASE_IDS]}
+    quiz_id = database.save_quiz(quiz, title="Pré-assessment")
+    attempt_id = db.start_or_resume_learner_attempt(pilot["id"], cdpo.TITLE)
+    started = db.get_learner_attempt(attempt_id, pilot["id"])["started_at"]
+    image = {"data_url": "data:image/webp;base64,QQ==", "caption": "Cas", "alt": "Illustration"}
+    first = quiz["questions"][0]
+    draft = {**first, "question": "Contexte.\n\nQuestion ?", "explanation": "Nouveau\ncorrigé", "presentation_image": image}
+    assert database.save_question_presentation(quiz_id, 0, first, draft)
+
+    latest = cdpo.questions()
+    view = cdpo.public_questions(latest)[0]
+    assert view["prompt"] == draft["question"]
+    assert view["presentation_image"] == image
+    assert "explanation" not in view and "key" not in view
+    answered = [{"unknown": False, "values": [0]} for _ in latest]
+    old = cdpo.questions(started_at=started)
+    assert old[0]["prompt"] == original["question"]
+    assert "presentation_image" not in old[0]
+    old_report = cdpo.grade(answered, old)[0]["question"]
+    new_report = cdpo.grade(answered, latest)[0]["question"]
+    assert old_report["explanation"] == "Premier corrigé"
+    assert new_report["explanation"] == draft["explanation"]
+    assert new_report["presentation_image"] == image
+    database.init_quiz_history_db.cache_clear()
+
+
+def test_fill_questions_keep_two_selectors_when_reformatted():
+    q = {"type": "fill_blank", "question": "Première ligne.\n\nDeuxième ligne.\n\nChoisir [...] ou [...].",
+         "explanation": "Correction", "learning_objective": "Choisir", "competency": "Lire",
+         "domain": "A", "subdomain": "B", "cognitive_level": "Application",
+         "correct_answers": ["A", "B"], "word_bank": ["B", "A"]}
+    quiz = {"questions": [{**q, "case_id": c} for c in cdpo.CASE_IDS]}
+    converted = cdpo.from_prepared_quiz(quiz)[0]
+    assert converted["prompt"] == "Première ligne.\n\nDeuxième ligne.\n\nChoisir [1] ou [2]."
+    assert len(converted["rows"]) == len(converted["key"]) == 2

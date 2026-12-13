@@ -109,3 +109,117 @@ def test_generic_choice_quiz_retains_letter_or_text_key(saved_pilot, correct_ans
     assert list(correct_choice_indices(saved)) == [1]
     assert saved['feedbacks'] == original['feedbacks']
     assert not db.save_question_presentation(quiz_id, 0, original, edited)
+
+
+def test_two_answer_editor_previews_validates_and_saves_question_six(saved_pilot):
+    from streamlit.testing.v1 import AppTest
+
+    _, questions = saved_pilot
+    labels = ['Conserver le reçu', 'Noter le délai', 'Rayer le dossier', 'Signer le registre']
+    letters = 'ABCD'
+    choices = [
+        {'id': letter, 'label': label, 'score': int(letter in 'BD'), 'next': f'Suite{letter}',
+         'rationale': 'Explication du choix', 'consequence': 'Suite du cas'}
+        for letter, label in zip(letters, labels)
+    ]
+    nodes = [{'id': 'Choix', 'prompt': 'Première sélection', 'choices': choices}]
+    for letter in letters:
+        nodes.append({'id': f'Suite{letter}', 'prompt': 'Deuxième sélection',
+                      'choices': [{**c, 'next': 'END'} for c in choices if c['id'] != letter]})
+    questions[5] = {**questions[5], 'type': 'branching_scenario', 'options': [],
+                    'scenario_start': 'Choix', 'scenario_nodes': nodes}
+    quiz_id = db.save_quiz({'questions': questions}, title='Deux réponses')
+    app = AppTest.from_string('from utils.quiz_editor_ui import render_editor\n'
+                              f'render_editor({quiz_id}, None)')
+    app.secrets = {}
+    app.run()
+    app.toggle[0].set_value(True).run()
+    app.selectbox[0].set_value(5).run()
+    assert not app.exception
+    choice_fields = {f.value: f.label for f in app.text_area if f.value in labels}
+    assert set(choice_fields) == set(labels)
+    label_b = choice_fields[labels[1]]
+
+    def field(name):
+        return next(f for f in app.text_area if f.label == name)
+
+    def submit(name):
+        next(b for b in app.button if b.label == name).click().run()
+        assert not app.exception
+
+    revised_prompt = 'Choisissez deux étapes pour le nouveau dossier.'
+    field('Énoncé').input(revised_prompt)
+    field(label_b).input(labels[0])
+    submit('Enregistrer pour les prochaines tentatives')
+    assert app.error
+    assert db.load_quiz(quiz_id)['questions'] == questions
+    assert field('Énoncé').value == revised_prompt
+
+    new_text = 'Documenter le délai'
+    field(label_b).input(new_text)
+    submit('Aperçu stagiaire')
+    assert not app.error
+    preview = json.loads(app.get('component_instance')[0].proto.json_args)['questions'][0]
+    assert preview['mode'] == 'multiple' and preview['needed'] == 2
+    assert 'key' not in preview and preview['prompt'] == revised_prompt
+    assert preview['options'] == [labels[0], new_text, labels[2], labels[3]]
+    assert db.load_quiz(quiz_id)['questions'] == questions
+
+    submit('Enregistrer pour les prochaines tentatives')
+    assert not app.error
+    app.toggle[0].set_value(False).run()
+    app.toggle[0].set_value(True).run()
+    app.selectbox[0].set_value(5).run()
+    assert field(label_b).value == new_text
+    saved = db.load_quiz(quiz_id)
+    for old_node, updated_node in zip(nodes, saved['questions'][5]['scenario_nodes']):
+        for old, updated in zip(old_node['choices'], updated_node['choices']):
+            assert updated == ({**old, 'label': new_text} if old['id'] == 'B' else old)
+    item = cdpo.from_prepared_quiz(saved)[5]
+    marked = cdpo.grade([{'unknown': False, 'values': [3, 1]}], [item])[0]
+    assert marked['score'] == 1 and marked['correct_answer'] == [new_text, labels[3]]
+    assert cdpo.grade([{'unknown': False, 'values': [0, 1]}], [item])[0]['score'] == 0
+    assert db.quiz_at_attempt_start(saved, datetime(2026, 1, 1))['questions'] == questions
+
+
+@pytest.mark.parametrize(('exercise', 'rewrite', 'expected_key'), [
+    ({'type': 'ordering', 'items': [{'label': 'A', 'text': 'Signer'}, {'label': 'B', 'text': 'Lire'}],
+      'correct_order': ['B', 'A']},
+     {'Signer': 'Parapher'}, ['Lire', 'Parapher']),
+    ({'type': 'matching', 'pairs': [{'left': 'Alpha', 'right': 'Bureau'}, {'left': 'Bravo', 'right': 'Archive'},
+                                   {'left': 'Charlie', 'right': 'Bureau'}]},
+     {'Bureau': 'Accueil', 'Bravo': 'Delta'}, ['Accueil', 'Archive', 'Accueil']),
+    ({'type': 'fill_blank', 'question': 'D’abord [...]. Ensuite [...].',
+      'word_bank': ['Trier', 'Lire', 'Relire'], 'correct_answers': ['Lire', 'Relire']},
+     {'Lire': 'Consulter', 'Relire': 'Lire'}, ['Consulter', 'Lire']),
+    ({'type': 'image_hotspots', 'media': {'alt_text': 'Plan de salle'},
+      'hotspots': [{'id': 'A', 'label': 'Mur', 'is_target': False, 'y_pct': 10},
+                   {'id': 'B', 'label': 'Table', 'is_target': True, 'y_pct': 80}]},
+     {'Table': 'Bureau central'}, ['Bureau central']),
+    ({'type': 'branching_scenario', 'scenario_start': 'S1', 'scenario_nodes': [
+        {'id': 'S1', 'prompt': 'Dossier ancien', 'choices': [
+            {'id': 'A', 'label': 'Trier', 'score': 1, 'next': 'S2'},
+            {'id': 'B', 'label': 'Classer', 'score': 0, 'next': 'S2'}]},
+        {'id': 'S2', 'prompt': 'Dossier récent', 'choices': [
+            {'id': 'A', 'label': 'Trier', 'score': 0, 'next': 'END'},
+            {'id': 'B', 'label': 'Classer', 'score': 1, 'next': 'END'}]}]},
+     {'Trier': 'Séparer', 'Dossier récent': 'Dossier ouvert'}, ['Séparer', 'Classer']),
+], ids=['ordre', 'association', 'trous', 'zone-image', 'tri'])
+def test_structured_labels_preserve_marking_and_history(saved_pilot, exercise, rewrite, expected_key):
+    from utils.pilot_response_fields import response_fields, with_response_fields
+
+    _, questions = saved_pilot
+    questions[5] = {**questions[5], **exercise, 'options': []}
+    original = questions[5]
+    quiz_id = db.save_quiz({'questions': questions}, title='Question interactive')
+    fields = response_fields(original)
+    assert set(rewrite).issubset({value for _, _, value, _ in fields})
+    edits = {key: rewrite.get(value, value) for key, _, value, _ in fields}
+    draft = with_response_fields(original, edits)
+    assert db.save_question_presentation(quiz_id, 5, original, draft, response_edits=edits)
+    saved = db.load_quiz(quiz_id)
+    item = cdpo.from_prepared_quiz(saved)[5]
+    assert set(rewrite.values()).issubset(item['options'] + item.get('rows', []))
+    assert [item['options'][i] for i in item['key']] == expected_key
+    assert cdpo.grade([{'unknown': False, 'values': item['key']}], [item])[0]['score'] == 1
+    assert db.quiz_at_attempt_start(saved, datetime(2026, 1, 1))['questions'] == questions

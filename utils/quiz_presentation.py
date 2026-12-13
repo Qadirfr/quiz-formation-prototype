@@ -26,10 +26,14 @@ def render_presentation_image(image):
     )
 
 
-def render_question_preview(draft, *, quiz, render_generic, index):
+def render_question_preview(draft, *, quiz, render_generic, index, quiz_id=None):
+    from utils import domain_player
+
     pilot = cdpo.is_prepared_pilot(quiz)
     if pilot:
         cdpo.render_question_preview(draft, quiz=quiz)
+    elif domain_player.supports(quiz, quiz_id) and domain_player.can_show_question(draft):
+        domain_player.render_preview(draft, quiz=quiz, index=index - 1)
     else:
         identity = f"{quiz.get('quiz_title', '')}/{index}/{draft.get('question', '')}"
         key = "editor_" + sha256(identity.encode("utf-8")).hexdigest()[:16]

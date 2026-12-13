@@ -1,0 +1,312 @@
+"""One-question learner view for the saved CDPO Domaine 1 quiz.
+
+Only display data travel to the browser. At submission the server rebuilds its
+own decks, validates the choices, and returns the native answers used by the
+existing evaluator and saved reports.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+from io import BytesIO
+import json
+import math
+import re
+from pathlib import Path
+
+from utils.interactive_activities import can_render_matching, can_render_ordering, shuffled_indexes
+from utils.interactive_lot2 import can_render_word_bank, parse_word_bank
+from utils.interactive_scenarios import MAX_STEPS, validate_scenario
+from utils.visual_hotspots import image_url, load_visual_image, valid_image_reference, validate_visual_question
+
+
+WIDGET = Path(__file__).with_name("domain_player_widget")
+UNKNOWN = "Je ne sais pas encore"
+CASE_IDS = frozenset(f"CDPO-D1-V3-{n}" for n in range(854, 894))
+MODES = {
+    "single_choice": "single", "true_false": "true_false", "matching": "match",
+    "ordering": "order", "fill_blank": "fill", "image_hotspots": "image",
+    "branching_scenario": "scenario",
+}
+BLANK = re.compile(r"\[\s*(?:\.{3}|…+)\s*\]")
+
+
+def supports(quiz, quiz_id):
+    """The catalog ID and the original question identities must both match."""
+    if type(quiz_id) is not int or quiz_id != 4 or not isinstance(quiz, dict):
+        return False
+    questions = quiz.get("questions")
+    if not isinstance(questions, list) or len(questions) != len(CASE_IDS):
+        return False
+    if not all(isinstance(q, dict) and isinstance(q.get("case_id"), str) for q in questions):
+        return False
+    return ({q["case_id"] for q in questions} == CASE_IDS and all(can_show_question(q) for q in questions))
+
+
+def can_show_question(q):
+    """Leave imports with free text, attached documents or legacy shapes in the native reader."""
+    mode = MODES.get(q.get("type")) if isinstance(q.get("type"), str) else None
+    if not mode or not isinstance(q.get("question"), str):
+        return False
+    context = q.get("context") or q.get("case_context") or q.get("case_study")
+    if isinstance(context, dict) and context.get("media"):
+        return False
+    if mode != "image" and (q.get("media") or q.get("image_url")):
+        return False
+    if mode in ("single", "true_false"):
+        options = q.get("options")
+        return (isinstance(options, list) and 2 <= len(options) <= 26
+                and all(isinstance(o, str) and o.strip() for o in options)
+                and any(not _unknown_option(o) for o in options))
+    if mode == "match":
+        pairs = q.get("pairs")
+        return isinstance(pairs, list) and all(isinstance(v, dict) for v in pairs) and can_render_matching(pairs)
+    if mode == "order":
+        items = q.get("ordering_items") or q.get("items")
+        return (isinstance(items, list) and all(isinstance(v, dict) and v.get("text") for v in items)
+                and can_render_ordering(items))
+    if mode == "fill":
+        return can_render_word_bank(q, len(BLANK.findall(q["question"])))
+    if mode == "image":
+        url = image_url(q)
+        return (isinstance(q.get("media") or {}, dict) and not url.startswith("https://")
+                and (not url.startswith("assets/") or Path(url).is_file()) and not validate_visual_question(q))
+    return not validate_scenario(q)
+
+
+def _unknown_option(value):
+    return str(value).strip().rstrip(".").casefold() == UNKNOWN.casefold()
+
+
+def _choices(q):
+    return [(chr(65 + i), str(label)) for i, label in enumerate(q["options"])
+            if not _unknown_option(label)]
+
+
+def _shuffled(values, case_id):
+    return [values[i] for i in shuffled_indexes(len(values), case_id)]
+
+
+def _order(q):
+    entries = q.get("ordering_items") or q["items"]
+    items = [(str(item.get("label") or chr(65 + i)).upper(), str(item["text"]))
+             for i, item in enumerate(entries)]
+    return _shuffled(items, q["case_id"])
+
+
+def _split_prompt(q):
+    prompt = str(q["question"]).strip()
+    if q["type"] == "fill_blank":
+        numbers = iter(range(1, len(BLANK.findall(prompt)) + 1))
+        prompt = BLANK.sub(lambda _: f"[{next(numbers)}]", prompt)
+    context = q.get("context") or q.get("case_context") or q.get("case_study")
+    if isinstance(context, str) and context.strip():
+        return prompt, {"text": context.strip(), "title": "Lire le contexte", "collapsed": True}
+    if isinstance(context, dict):
+        text = context.get("text") or context.get("content") or context.get("description")
+        if text:
+            return prompt, {"text": str(text), "title": str(context.get("title") or context.get("label") or "Lire le contexte"),
+                            "collapsed": bool(context.get("collapsible", True) and not context.get("expanded"))}
+    parts = re.split(r"\n[ \t]*\n+", prompt)
+    if len(parts) > 1:
+        return parts[-1], {"text": "\n\n".join(parts[:-1]), "title": "Contexte du cas", "collapsed": False}
+    return prompt, None
+
+
+def _image_source(q):
+    url = image_url(q)
+    if not valid_image_reference(url):
+        raise ValueError("Illustration manquante ou format non autorisé.")
+    if url.startswith(("https://", "data:image/")):
+        return url
+    # Application assets and demo images have no browser URL inside the iframe.
+    bitmap = load_visual_image(url)
+    output = BytesIO()
+    bitmap.save(output, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(output.getvalue()).decode("ascii")
+
+
+def _public_question(q):
+    case_id = q["case_id"]
+    mode = MODES[q["type"]]
+    prompt, context = _split_prompt(q)
+    item = {"id": case_id, "mode": mode, "prompt": prompt}
+    if context:
+        item["context"] = context
+    image = q.get("presentation_image")
+    if isinstance(image, dict) and valid_image_reference(str(image.get("data_url") or "")):
+        item["illustration"] = {"url": image["data_url"], "alt": str(image.get("alt") or ""),
+                                "caption": str(image.get("caption") or "")}
+    if mode in ("single", "true_false"):
+        item["options"] = [text for _, text in _choices(q)]
+    elif mode == "match":
+        pairs = q["pairs"]
+        # Sort before shuffling so the public order cannot encode the pair mapping.
+        options = sorted(pair["right"] for pair in pairs)
+        item.update(rows=[pair["left"] for pair in pairs], options=_shuffled(options, case_id))
+    elif mode == "order":
+        item["options"] = [text for _, text in _order(q)]
+    elif mode == "fill":
+        item.update(slots=len(BLANK.findall(q["question"])),
+                    options=_shuffled(parse_word_bank(q.get("word_bank")), case_id))
+    elif mode == "image":
+        media = q.get("media") or {}
+        zones = q["hotspots"]
+        item.update(image=_image_source(q), alt=str(media.get("alt_text") or ""),
+                    caption=str(media.get("caption") or ""), needed=sum(bool(z["is_target"]) for z in zones),
+                    zones=[{"label": z["label"], "x": z["x_pct"], "y": z["y_pct"]} for z in zones])
+    elif mode == "scenario":
+        item["start"] = q["scenario_start"]
+        item["nodes"] = [
+            {"id": node["id"], "prompt": node["prompt"],
+             "choices": [{k: c[k] for k in ("id", "label", "next", "consequence")}
+                         for c in node["choices"]]}
+            for node in q["scenario_nodes"]
+        ]
+    return item
+
+
+def public_questions(questions):
+    return [_public_question(q) for q in questions]
+
+
+def question_version(visible):
+    raw = json.dumps(visible, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _indexes(values, size, count):
+    if (len(values) != count or any(type(v) is not int or v < 0 or v >= size for v in values)
+            or len(set(values)) != count):
+        raise ValueError("Vérifie les choix avant de remettre ta copie.")
+
+
+def _point(point):
+    if not isinstance(point, dict):
+        raise ValueError("Le repère sur l’image est invalide.")
+    for key in ("x", "y"):
+        value = point.get(key)
+        if type(value) not in (int, float) or not 0 <= value <= 100 or not math.isfinite(value):
+            raise ValueError("Le repère sur l’image est hors limites.")
+    return {"x": point["x"], "y": point["y"]}
+
+
+def _scenario_path(question, choices):
+    if not 0 < len(choices) <= MAX_STEPS:
+        raise ValueError("Termine le parcours du scénario avant la remise.")
+    nodes = {node["id"]: node for node in question["nodes"]}
+    current = question["start"]
+    path = []
+    for choice_id in choices:
+        node = nodes.get(current)
+        choice = next((c for c in node["choices"] if c["id"] == choice_id), None) if node else None
+        if not choice:
+            raise ValueError("Une décision du scénario est invalide.")
+        path.append({"node_id": current, "choice_id": choice_id})
+        current = choice["next"]
+    if current != "END":
+        raise ValueError("Termine le parcours du scénario avant la remise.")
+    return {"path": path, "completed": True}
+
+
+def _decode(q, shown, answer):
+    if not isinstance(answer, dict) or type(answer.get("unknown")) is not bool or not isinstance(answer.get("values"), list):
+        raise ValueError("Le format de la réponse est invalide.")
+    mode, values = shown["mode"], answer["values"]
+    if answer["unknown"]:
+        if values:
+            raise ValueError("Une réponse et « Je ne sais pas encore » ne peuvent pas être cochées ensemble.")
+        if mode in ("single", "true_false"):
+            for i, value in enumerate(q["options"]):
+                if _unknown_option(value):
+                    return chr(65 + i)
+        return UNKNOWN
+    if mode == "image":
+        if len(values) != shown["needed"]:
+            raise ValueError("Place le nombre de repères demandé.")
+        return {"points": [_point(point) for point in values]}
+    if mode == "scenario":
+        return _scenario_path(shown, values)
+
+    options = shown["options"]
+    if mode in ("single", "true_false"):
+        _indexes(values, len(options), 1)
+        return _choices(q)[values[0]][0]
+    if mode == "match":
+        _indexes(values, len(options), len(shown["rows"]))
+        return {row: options[v] for row, v in zip(shown["rows"], values)}
+    if mode == "order":
+        _indexes(values, len(options), len(options))
+        labels = [label for label, _ in _order(q)]
+        return [labels[v] for v in values]
+    _indexes(values, len(options), shown["slots"])
+    return {str(i): options[v] for i, v in enumerate(values, 1)}
+
+
+def decode_submission(questions, attempt_id, payload):
+    if (not isinstance(payload, dict) or type(payload.get("submission")) is not int or payload["submission"] != 1
+            or type(payload.get("attempt_id")) is not type(attempt_id) or payload["attempt_id"] != attempt_id):
+        raise ValueError("Cette remise ne correspond pas à la tentative en cours.")
+    shown = public_questions(questions)
+    if payload.get("version") != question_version(shown):
+        raise ValueError("Les questions ont changé. Vérifie la version affichée avant de remettre ta copie.")
+    answers = payload.get("answers")
+    if not isinstance(answers, list) or len(answers) != len(questions):
+        raise ValueError("Réponds à toutes les questions avant de terminer.")
+    return {i: _decode(q, view, a) for i, (q, view, a) in enumerate(zip(questions, shown, answers), 1)}
+
+
+def evaluate(question, answer, evaluate_answer):
+    if answer != UNKNOWN:
+        return evaluate_answer(question, answer)
+    # Explicit abstention is a scored answer even on an interactive exercise.
+    result = evaluate_answer(question, None)
+    if question["type"] == "image_hotspots":
+        result["correct_answer"] = [z["label"] for z in question["hotspots"] if z["is_target"]]
+    if question["type"] in ("image_hotspots", "branching_scenario"):
+        result["correct_feedback"] = question.get("explanation", "")
+    return {**result, "score": 0.0, "is_correct": False, "selected_feedback": UNKNOWN + "."}
+
+
+def _component():
+    import streamlit.components.v1 as components
+
+    return components.declare_component("domain_question_player", path=str(WIDGET))
+
+
+def render(quiz, attempt_id, *, learner_key=None):
+    """Yield the complete native response map only when the learner submits."""
+    import streamlit as st
+
+    questions = quiz["questions"]
+    shown = public_questions(questions)
+    version = question_version(shown)
+    scope = hashlib.sha256(f"{attempt_id}/{learner_key or ''}".encode()).hexdigest()[:20]
+    payload = _component()(questions=shown, attempt_id=attempt_id, scope=scope, version=version,
+                           title=quiz.get("quiz_title", "Domaine 1"), preview=False,
+                           key=f"domain_player_{scope}", default=None)
+    if payload is None:
+        return None
+    try:
+        return decode_submission(questions, attempt_id, payload)
+    except ValueError as exc:
+        st.error(str(exc))
+        return None
+
+
+def render_preview(draft, *, quiz, index):
+    shown = public_questions([draft])
+    version = question_version(shown)
+    _component()(questions=shown, preview=True, number=index + 1, title=quiz.get("quiz_title", "Domaine 1"),
+                 attempt_id=0, version=version, scope="preview", key=f"domain_preview_{version}", default=None)
+
+
+def render_trainer_preview(quiz):
+    """Run a full rehearsal in the trainer's browser and return only its close action."""
+    shown = public_questions(quiz["questions"])
+    version = question_version(shown)
+    result = _component()(questions=shown, preview=True, full_preview=True, title=quiz.get("quiz_title", "Domaine 1"),
+                          attempt_id=0, version=version, scope="trainer-full", key=f"domain_full_preview_{version}",
+                          default=None)
+    return result == {"close_preview": True, "version": version}

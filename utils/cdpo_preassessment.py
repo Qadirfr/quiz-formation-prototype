@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 
+from utils.mark_structured import matching_options
 
 TITLE = "CDPO Pre-assessment · Essai interactif"
 PILOT_GROUP = "test-cdpo"
@@ -55,7 +56,7 @@ def from_prepared_quiz(quiz):
         elif typ == "matching":
             pairs = q["pairs"]
             targets = [pair["right"] for pair in pairs]
-            options = sorted(set(targets))
+            options = sorted(matching_options(q))
             item.update(mode="match", options=options, rows=[pair["left"] for pair in pairs],
                         key=[options.index(v) for v in targets])
         elif typ == "image_hotspots":
@@ -183,9 +184,9 @@ def grade(answers, items=None):
             raise ValueError(error)
         if any(type(v) is not int or v < 0 or v >= len(q["options"]) for v in values):
             raise ValueError(error)
-        if q["mode"] in ("multiple", "order") and len(set(values)) != len(values):
+        if q["mode"] in ("multiple", "image", "order") and len(set(values)) != len(values):
             raise ValueError(error)
-        correct = not unknown and (set(values) == set(key) if q["mode"] == "multiple" else values == key)
+        correct = not unknown and (set(values) == set(key) if q["mode"] in ("multiple", "image") else values == key)
         snapshot = {
             "type": q["mode"], "case_id": q["id"], "cdpo_pilot": True,
             "question": q["prompt"], "domain": q["domain"], "subdomain": q["topic"],

@@ -1,5 +1,7 @@
 """Editable learner-facing labels in structured CDPO questions."""
 
+from utils.mark_structured import matching_options
+
 
 def _records(question, key, *text_fields):
     rows = question.get(key)
@@ -31,10 +33,10 @@ def pilot_item_fields(question):
         for i, pair in enumerate(pairs):
             fields.append((f"left_{i}", f"Élément à associer {i + 1}", pair["left"], ""))
         targets = [p["right"] for p in pairs]
-        for number, (value, i) in enumerate(_first_positions(targets).items(), 1):
+        for i, value in enumerate(matching_options(question) if pairs else []):
             lines = _numbers(j for j, target in enumerate(targets) if target == value)
-            fields.append((f"right_{i}", f"Réponse à associer {number}",
-                           value, f"Réponse attendue pour le ou les éléments {lines}."))
+            hint = f"Réponse attendue pour le ou les éléments {lines}." if lines else "Proposition supplémentaire."
+            fields.append((f"right_{i}", f"Réponse à associer {i + 1}", value, hint))
     elif kind == "fill_blank":
         words = question.get("word_bank")
         answers = question.get("correct_answers")
@@ -50,11 +52,10 @@ def pilot_item_fields(question):
         items = _records(question, "items", "label", "text")
         order = question.get("correct_order") or []
         for i, item in enumerate(items):
-            if item["label"] not in order:
-                return []
-            rank = order.index(item["label"]) + 1
-            fields.append((f"item_{i}", f"Élément à classer {i + 1}", item["text"],
-                           f"Cet élément occupe le rang {rank} dans le corrigé."))
+            hint = "Proposition supplémentaire."
+            if item["label"] in order:
+                hint = f"Cet élément occupe le rang {order.index(item['label']) + 1} dans le corrigé."
+            fields.append((f"item_{i}", f"Élément à classer {i + 1}", item["text"], hint))
     elif kind == "image_hotspots":
         for i, spot in enumerate(_records(question, "hotspots", "label")):
             hint = "Cette zone est attendue." if spot.get("is_target") else "Zone proposée."
@@ -85,11 +86,14 @@ def with_pilot_item_fields(question, edits):
     kind = question.get("type")
     if kind == "matching":
         pairs = question["pairs"]
-        first = _first_positions(p["right"] for p in pairs)
-        return {**question, "pairs": [
-            {**p, "left": values[f"left_{i}"], "right": values[f"right_{first[p['right']]}"]}
+        renamed = {label: values[f"right_{i}"] for i, label in enumerate(matching_options(question))}
+        result = {**question, "pairs": [
+            {**p, "left": values[f"left_{i}"], "right": renamed[p["right"]]}
             for i, p in enumerate(pairs)
         ]}
+        if "matching_options" in question:
+            result["matching_options"] = list(renamed.values())
+        return result
     if kind == "fill_blank":
         words = question["word_bank"]
         renamed = {word: values[f"word_{i}"] for word, i in _first_positions(words).items()}

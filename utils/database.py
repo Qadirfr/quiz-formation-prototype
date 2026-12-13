@@ -242,10 +242,11 @@ def get_saved_quiz(quiz_id: int) -> Optional[Dict[str, Any]]:
 _PRESENTATION_FIELDS = ("question", "explanation", "presentation_image")
 
 
-def save_question_presentation(quiz_id, index, original_question, updated_question):
+def save_question_presentation(quiz_id, index, original_question, updated_question, *, response_edits=None):
     """Edit a saved question in place, rejecting stale edits to the same question."""
     from utils.cdpo_preassessment import is_prepared_pilot
     from utils.choice_labels import choice_labels, with_choice_labels
+    from utils.pilot_response_fields import with_response_fields
 
     if not isinstance(updated_question.get("question"), str) or not updated_question["question"].strip():
         raise ValueError("Saisis un énoncé avant d’enregistrer.")
@@ -270,6 +271,10 @@ def save_question_presentation(quiz_id, index, original_question, updated_questi
         current = questions[index]
         pilot = is_prepared_pilot(quiz)
         draft = dict(current)
+        if response_edits:
+            if not pilot:
+                raise ValueError("Ces éléments de réponse appartiennent au pré-assessment interactif.")
+            draft = with_response_fields(current, response_edits)
         old_labels = choice_labels(current, is_pilot=pilot)
         if old_labels:
             new_labels = choice_labels(updated_question, is_pilot=pilot)

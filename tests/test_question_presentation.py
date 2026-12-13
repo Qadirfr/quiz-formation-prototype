@@ -66,7 +66,7 @@ def test_pilot_editor_previews_saves_and_reopens_choice_text(saved_pilot):
     choices = {field.label: field for field in app.text_area if field.label.startswith('Choix ')}
     assert set(choices) == {'Choix A', 'Choix B', 'Choix C'}
     assert choices['Choix B'].value == questions[0]['options'][1]
-    assert any('choix B' in note.value and 'bonne réponse' in note.value for note in app.caption)
+    assert next(f for f in app.radio if f.label == 'Bonne réponse').value == 1
     new_text = 'Un matricule associé à un annuaire'
     choices['Choix B'].input(new_text)
     next(b for b in app.button if b.label == 'Aperçu stagiaire').click().run()
@@ -111,11 +111,7 @@ def test_generic_choice_quiz_retains_letter_or_text_key(saved_pilot, correct_ans
     assert not db.save_question_presentation(quiz_id, 0, original, edited)
 
 
-def test_two_answer_editor_previews_validates_and_saves_question_six(saved_pilot):
-    from streamlit.testing.v1 import AppTest
-
-    _, questions = saved_pilot
-    labels = ['Conserver le reçu', 'Noter le délai', 'Rayer le dossier', 'Signer le registre']
+def two_answer_question(question, labels):
     letters = 'ABCD'
     choices = [
         {'id': letter, 'label': label, 'score': int(letter in 'BD'), 'next': f'Suite{letter}',
@@ -126,8 +122,17 @@ def test_two_answer_editor_previews_validates_and_saves_question_six(saved_pilot
     for letter in letters:
         nodes.append({'id': f'Suite{letter}', 'prompt': 'Deuxième sélection',
                       'choices': [{**c, 'next': 'END'} for c in choices if c['id'] != letter]})
-    questions[5] = {**questions[5], 'type': 'branching_scenario', 'options': [],
-                    'scenario_start': 'Choix', 'scenario_nodes': nodes}
+    return {**question, 'type': 'branching_scenario', 'options': [],
+            'scenario_start': 'Choix', 'scenario_nodes': nodes}
+
+
+def test_two_answer_editor_previews_validates_and_saves_question_six(saved_pilot):
+    from streamlit.testing.v1 import AppTest
+
+    _, questions = saved_pilot
+    labels = ['Conserver le reçu', 'Noter le délai', 'Rayer le dossier', 'Signer le registre']
+    questions[5] = two_answer_question(questions[5], labels)
+    nodes = questions[5]['scenario_nodes']
     quiz_id = db.save_quiz({'questions': questions}, title='Deux réponses')
     app = AppTest.from_string('from utils.quiz_editor_ui import render_editor\n'
                               f'render_editor({quiz_id}, None)')
@@ -182,7 +187,7 @@ def test_two_answer_editor_previews_validates_and_saves_question_six(saved_pilot
     assert db.quiz_at_attempt_start(saved, datetime(2026, 1, 1))['questions'] == questions
 
 
-@pytest.mark.parametrize(('exercise', 'rewrite', 'expected_key'), [
+structured_examples = pytest.mark.parametrize(('exercise', 'rewrite', 'expected_key'), [
     ({'type': 'ordering', 'items': [{'label': 'A', 'text': 'Signer'}, {'label': 'B', 'text': 'Lire'}],
       'correct_order': ['B', 'A']},
      {'Signer': 'Parapher'}, ['Lire', 'Parapher']),
@@ -205,6 +210,9 @@ def test_two_answer_editor_previews_validates_and_saves_question_six(saved_pilot
             {'id': 'B', 'label': 'Classer', 'score': 1, 'next': 'END'}]}]},
      {'Trier': 'Séparer', 'Dossier récent': 'Dossier ouvert'}, ['Séparer', 'Classer']),
 ], ids=['ordre', 'association', 'trous', 'zone-image', 'tri'])
+
+
+@structured_examples
 def test_structured_labels_preserve_marking_and_history(saved_pilot, exercise, rewrite, expected_key):
     from utils.pilot_response_fields import response_fields, with_response_fields
 
@@ -223,3 +231,144 @@ def test_structured_labels_preserve_marking_and_history(saved_pilot, exercise, r
     assert [item['options'][i] for i in item['key']] == expected_key
     assert cdpo.grade([{'unknown': False, 'values': item['key']}], [item])[0]['score'] == 1
     assert db.quiz_at_attempt_start(saved, datetime(2026, 1, 1))['questions'] == questions
+
+
+def test_trainer_changes_multiple_correct_choices_and_preserves_previous_grading(saved_pilot):
+    from streamlit.testing.v1 import AppTest
+
+    _, questions = saved_pilot
+    labels = ['Relire', 'Signer', 'Classer', 'Transmettre']
+    questions[5] = two_answer_question(questions[5], labels)
+    quiz_id = db.save_quiz({'questions': questions}, title='Corrigé multiple')
+    app = AppTest.from_string('from utils.quiz_editor_ui import render_editor\n'
+                              f'render_editor({quiz_id}, None)')
+    app.secrets = {}
+    app.run()
+    app.toggle[0].set_value(True).run()
+    app.selectbox[0].set_value(5).run()
+
+    def marks():
+        return {box.label: box for box in app.checkbox if box.label.startswith('Le choix ')}
+
+    def submit(name):
+        next(button for button in app.button if button.label == name).click().run()
+        assert not app.exception
+
+    letters = 'ABCD'
+    mark_names = [f'Le choix {letter} est correct' for letter in letters]
+    assert set(marks()) == set(mark_names)
+    assert [marks()[name].value for name in mark_names] == [False, True, False, True]
+    for name in mark_names:
+        marks()[name].set_value(False)
+    next(f for f in app.text_area if f.label == 'Choix A').input('Relire le rapport')
+    submit('Enregistrer pour les prochaines tentatives')
+    assert app.error
+    assert db.load_quiz(quiz_id)['questions'] == questions
+
+    for idx in (0, 1, 2):
+        marks()[mark_names[idx]].set_value(True)
+    submit('Aperçu stagiaire')
+    assert not app.error
+    preview = json.loads(app.get('component_instance')[0].proto.json_args)['questions'][0]
+    assert preview['mode'] == 'multiple' and preview['needed'] == 3
+    assert preview['options'] == ['Relire le rapport', *labels[1:]]
+    assert 'key' not in preview and 'scenario_nodes' not in preview
+    assert db.load_quiz(quiz_id)['questions'] == questions
+
+    submit('Enregistrer pour les prochaines tentatives')
+    assert not app.error
+    app.toggle[0].set_value(False).run()
+    app.toggle[0].set_value(True).run()
+    app.selectbox[0].set_value(5).run()
+    assert [marks()[name].value for name in mark_names] == [True, True, True, False]
+    saved = db.load_quiz(quiz_id)
+    current = cdpo.from_prepared_quiz(saved)[5]
+    assert cdpo.grade([{'unknown': False, 'values': [2, 0, 1]}], [current])[0]['score'] == 1
+    assert cdpo.grade([{'unknown': False, 'values': [1, 2, 3]}], [current])[0]['score'] == 0
+    historic = db.quiz_at_attempt_start(saved, datetime(2026, 1, 1))
+    assert historic['questions'] == questions
+    old = cdpo.from_prepared_quiz(historic)[5]
+    assert cdpo.grade([{'unknown': False, 'values': [3, 1]}], [old])[0]['score'] == 1
+    assert not db.save_question_presentation(quiz_id, 5, questions[5], questions[5], answer_indices=[0])
+
+
+@pytest.mark.parametrize('kind,options,original_key', [
+    ('single_choice', ['Analyste', 'Archiviste', 'Comptable'], 'Archiviste'),
+    ('true_false', ['Vrai', 'Faux'], 'Faux'),
+])
+def test_trainer_changes_single_correct_answer(saved_pilot, kind, options, original_key):
+    from streamlit.testing.v1 import AppTest
+    from utils.choice_labels import correct_choice_indices
+
+    original = {'type': kind, 'options': options, 'question': 'Choisir la réponse.', 'correct_answer': original_key}
+    quiz_id = db.save_quiz({'questions': [original]}, title='Corrigé de la journée')
+    app = AppTest.from_string('from utils.quiz_editor_ui import render_editor\n'
+                              f'render_editor({quiz_id}, None)')
+    app.secrets = {}
+    app.run()
+    app.toggle[0].set_value(True).run()
+    correct = next(f for f in app.radio if f.label == 'Bonne réponse')
+    assert correct.value == 1
+    correct.set_value(0)
+    next(b for b in app.button if b.label == 'Enregistrer pour les prochaines tentatives').click().run()
+    assert not app.exception and not app.error
+    saved = db.load_quiz(quiz_id)['questions'][0]
+    assert saved['options'] == options and list(correct_choice_indices(saved)) == [0]
+    assert next(f for f in app.radio if f.label == 'Bonne réponse').value == 0
+
+
+@structured_examples
+def test_changed_structured_mark_survives_label_edits_and_reopening(saved_pilot, exercise, rewrite, expected_key):
+    from utils.mark_structured import structured_mark
+    from utils.pilot_response_fields import response_fields, with_response_fields
+
+    _, questions = saved_pilot
+    questions[5] = {**questions[5], **exercise, 'options': []}
+    original = questions[5]
+    quiz_id = db.save_quiz({'questions': questions}, title='Corrigé interactif')
+    marking = structured_mark(original)
+    new_targets = {
+        'order': ['Signer', 'Lire'],
+        'match': ['Bureau', 'Bureau', 'Bureau'],
+        'fill': ['Relire', 'Trier'],
+        'image': ['Mur', 'Table'],
+        'sort': ['Classer', 'Trier'],
+    }[marking['mode']]
+    new_indices = [marking['options'].index(label) for label in new_targets]
+    edits = {key: rewrite[value] for key, _, value, _ in response_fields(original) if value in rewrite}
+    draft = with_response_fields(original, edits)
+    assert db.save_question_presentation(quiz_id, 5, original, draft, response_edits=edits, answer_indices=new_indices)
+    saved = db.load_quiz(quiz_id)
+    current = cdpo.from_prepared_quiz(saved)[5]
+    target_labels = [rewrite.get(label, label) for label in new_targets]
+    assert [current['options'][i] for i in current['key']] == target_labels
+    assert target_labels != expected_key
+    actual = cdpo.grade([{'unknown': False, 'values': current['key']}], [current])[0]
+    assert actual['score'] == 1
+    reopened = structured_mark(saved['questions'][5])
+    assert [reopened['options'][i] for i in reopened['key']] == target_labels
+    if marking['mode'] == 'match':
+        assert 'Archive' in current['options'] and 'Archive' in reopened['options']
+    if marking['mode'] == 'image':
+        reversed_hits = list(reversed(current['key']))
+        assert cdpo.grade([{'unknown': False, 'values': reversed_hits}], [current])[0]['score'] == 1
+        with pytest.raises(ValueError):
+            cdpo.grade([{'unknown': False, 'values': [0, 0]}], [current])
+    assert db.quiz_at_attempt_start(saved, datetime(2026, 1, 1))['questions'] == questions
+
+
+def test_generic_choice_feedback_preserves_positions_and_clears_legacy_fallback():
+    from utils.choice_feedback import _feedback_text, with_choice_feedback
+    from utils.choice_labels import with_choice_labels
+
+    before = {'type': 'true_false', 'question': 'Affirmation', 'options': ['Vrai', 'Faux'],
+              'correct_answer': 'A', 'feedbacks': {'VRAI': 'Précision ancienne.'},
+              'feedback_b': 'Ancienne explication directe.', 'explanation': 'Explication générale.'}
+    assert _feedback_text(before, 1, 'Faux') == 'Ancienne explication directe.'
+    relabelled = with_choice_labels(before, ['Non', 'Oui'])
+    assert with_choice_feedback(relabelled, None, original=before) is relabelled
+    edited = with_choice_feedback(relabelled, {0: 'Précision revue.', 1: ''}, original=before)
+    assert _feedback_text(edited, 0, 'Non') == 'Précision revue.'
+    assert _feedback_text(edited, 1, 'Oui') == ''
+    assert edited['explanation'] == before['explanation']
+    assert before['feedbacks'] == {'VRAI': 'Précision ancienne.'}

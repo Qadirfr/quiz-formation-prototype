@@ -9,8 +9,13 @@ from PIL import Image, ImageOps
 
 from utils import cdpo_preassessment as cdpo
 from utils import database
-from utils.choice_labels import choice_labels, correct_choice_indices, with_choice_labels
-from utils.pilot_response_fields import response_fields, with_response_fields
+from utils.choice_feedback import render_choice_feedback
+from utils.choice_labels import choice_labels
+from utils.mark_choices import choice_mark
+from utils.mark_generic_ui import render_generic_mark
+from utils.mark_structured import structured_mark
+from utils.pilot_response_fields import response_fields
+from utils.quiz_answer_edit import update_responses
 from utils.visual_hotspots import MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS
 
 
@@ -68,6 +73,28 @@ def _draft(original, prompt, explanation, upload, remove, caption, alt, is_pilot
     return updated
 
 
+def _structured_key_controls(question, form_key):
+    mark = structured_mark(question)
+    if not mark:
+        return None
+    st.markdown("**Corrigé attendu**")
+    options = mark["options"]
+    key = mark["key"]
+    if mark["mode"] == "image":
+        selected = [
+            i for i, label in enumerate(options)
+            if st.checkbox(f"Zone correcte · {label}", value=i in key, key=f"{form_key}_zone_{i}")
+        ]
+    else:
+        selected = []
+        for i, (row, index) in enumerate(zip(mark["rows"], key)):
+            selected.append(st.selectbox(
+                f"{i + 1}. {row}", range(len(options)), index=index,
+                format_func=options.__getitem__, key=f"{form_key}_mark_{i}"
+            ))
+    return selected if selected != key else None
+
+
 def render_editor(quiz_id, render_generic):
     """Loaded only when a trainer opens the editor for the selected history entry."""
     if not st.toggle("Modifier une question", key=f"edit_quiz_{quiz_id}"):
@@ -108,29 +135,52 @@ def render_editor(quiz_id, render_generic):
         labels = choice_labels(question, is_pilot=is_pilot)
         edited_labels = []
         response_edits = {}
+        answer_indices = None
+        feedback_edits = None
         if labels:
             st.markdown("**Choix de réponse**")
-            correct = correct_choice_indices(question, is_pilot=is_pilot)
             for position, label in enumerate(labels):
                 letter = chr(ord("A") + position)
                 edited_labels.append(st.text_area(
                     f"Choix {letter}", value=label, height=80,
                     key=f"{form_key}_choice_{position}",
                 ))
-                if position in correct:
-                    st.caption(f"Le choix {letter} est une bonne réponse.")
+            correct = choice_mark(question, pilot=is_pilot)
+            selected = st.radio(
+                "Bonne réponse", range(len(labels)), index=correct[0] if correct else None,
+                format_func=lambda i: f"{chr(65 + i)} · {labels[i]}",
+                key=form_key + "_single_mark",
+            )
+            if selected is not None and [selected] != correct:
+                answer_indices = [selected]
             if is_pilot:
                 st.caption("Le bouton « Je ne sais pas encore » est commun aux questions du pré-assessment.")
+            else:
+                feedback_edits = render_choice_feedback(question, form_key)
         elif is_pilot:
             fields = response_fields(question)
+            multiple_key = choice_mark(question, pilot=True)
+            selected = []
             if fields:
                 st.markdown("**Éléments de réponse**")
-            for field, title, value, hint in fields:
+            if multiple_key is not None:
+                st.caption("Coche toutes les bonnes réponses. Si leur nombre change, vérifie aussi l’énoncé et l’explication.")
+            for position, (field, title, value, _) in enumerate(fields):
                 text = st.text_area(title, value=value, height=80, key=f"{form_key}_field_{field}")
-                if hint:
-                    st.caption(hint)
+                if multiple_key is not None and st.checkbox(
+                    f"Le choix {chr(65 + position)} est correct", value=position in multiple_key,
+                    key=f"{form_key}_correct_{position}",
+                ):
+                    selected.append(position)
                 if text != value:
                     response_edits[field] = text
+            if multiple_key is not None:
+                if selected != multiple_key:
+                    answer_indices = selected
+            else:
+                answer_indices = _structured_key_controls(question, form_key)
+        else:
+            answer_indices = render_generic_mark(question, form_key)
         explanation = st.text_area("Explication du corrigé", value=question.get("explanation") or "",
                                    key=form_key + "_explanation")
         image = question.get("presentation_image") or {}
@@ -151,16 +201,17 @@ def render_editor(quiz_id, render_generic):
     if preview or save:
         try:
             draft = _draft(question, prompt, explanation, upload, remove, caption, alt, is_pilot)
-            if labels:
-                draft = with_choice_labels(draft, edited_labels, is_pilot=is_pilot)
-            if response_edits:
-                draft = with_response_fields(draft, response_edits)
+            draft = update_responses(
+                draft, pilot=is_pilot, labels=edited_labels if labels else None, response_edits=response_edits,
+                answer_indices=answer_indices, feedback_edits=feedback_edits,
+            )
             if preview:
                 page["preview"] = index, draft
             elif draft == question:
                 st.info("La version enregistrée contient déjà ces modifications.")
             elif database.save_question_presentation(
-                quiz_id, index, question, draft, response_edits=response_edits
+                quiz_id, index, question, draft, response_edits=response_edits,
+                answer_indices=answer_indices, feedback_edits=feedback_edits,
             ):
                 page["revision"] += 1
                 questions[index] = draft

@@ -243,9 +243,10 @@ _PRESENTATION_FIELDS = ("question", "explanation", "presentation_image")
 
 
 def save_question_presentation(
-    quiz_id, index, original_question, updated_question, *, response_edits=None, answer_indices=None, feedback_edits=None
+    quiz_id, index, original_question, updated_question, *, response_edits=None, answer_indices=None,
+    feedback_edits=None, labels=None, additions=None
 ):
-    """Edit a saved question in place, rejecting stale edits to the same question."""
+    """Apply edits and optional additions to one question. The input text precedes additions."""
     from utils.cdpo_preassessment import is_prepared_pilot
     from utils.choice_labels import choice_labels
     from utils.quiz_answer_edit import update_responses
@@ -272,17 +273,18 @@ def save_question_presentation(
             return False
         current = questions[index]
         pilot = is_prepared_pilot(quiz)
-        new_labels = choice_labels(updated_question, is_pilot=pilot) or None
-        # Rebuild from the locked version. Only validated edits can change a key.
-        draft = dict(update_responses(
-            current, pilot=pilot, labels=new_labels, response_edits=response_edits,
-            answer_indices=answer_indices, feedback_edits=feedback_edits,
-        ))
+        if labels is None:
+            labels = choice_labels(updated_question, is_pilot=pilot) or None
+        presentation = dict(current)
         for key in _PRESENTATION_FIELDS:
             if updated_question.get(key) is None:
-                draft.pop(key, None)
+                presentation.pop(key, None)
             else:
-                draft[key] = updated_question[key]
+                presentation[key] = updated_question[key]
+        draft = update_responses(
+            presentation, pilot=pilot, labels=labels, response_edits=response_edits,
+            answer_indices=answer_indices, feedback_edits=feedback_edits, additions=additions,
+        )
         changed = [key for key in current.keys() | draft.keys() if current.get(key) != draft.get(key)]
         if not changed:
             return True

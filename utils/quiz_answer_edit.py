@@ -6,10 +6,27 @@ from utils.mark_choices import choice_mark, with_choice_mark
 from utils.mark_generic import with_generic_mark
 from utils.mark_structured import with_structured_mark
 from utils.pilot_response_fields import with_response_fields
+from utils.question_additions import apply_additions, new_correct_indices
 
 
-def update_responses(question, *, pilot, labels=None, response_edits=None, answer_indices=None, feedback_edits=None):
+def update_responses(question, *, pilot, labels=None, response_edits=None, answer_indices=None,
+                     feedback_edits=None, additions=None):
     draft = question
+    additions = additions or []
+    if not isinstance(additions, (tuple, list)) or not all(
+        isinstance(entry, (tuple, list)) and len(entry) == 2 and isinstance(entry[0], str)
+        and isinstance(entry[1], dict) for entry in additions
+    ):
+        raise ValueError("Vérifie les éléments à ajouter à la question.")
+    # The trainer can uncheck all old answers and mark just the new one.
+    # Keep a valid intermediate key until those new choices exist.
+    replacement = new_correct_indices(question, answer_indices, additions, pilot=pilot) if additions else []
+    if replacement:
+        if isinstance(answer_indices, dict):
+            old_targets = [i for i, zone in enumerate(question["hotspots"]) if zone["is_target"]]
+            answer_indices = {**answer_indices, "key": old_targets}
+        else:
+            answer_indices = None
     has_choice_key = choice_mark(question, pilot=pilot) is not None
     if answer_indices is not None and has_choice_key:
         draft = with_choice_mark(draft, answer_indices, pilot=pilot)
@@ -25,6 +42,14 @@ def update_responses(question, *, pilot, labels=None, response_edits=None, answe
         draft = with_response_fields(draft, response_edits)
     if answer_indices is not None and not has_choice_key:
         if pilot:
-            return with_structured_mark(draft, answer_indices, original=question)
-        return with_generic_mark(draft, answer_indices)
+            draft = with_structured_mark(draft, answer_indices, original=question)
+        else:
+            draft = with_generic_mark(draft, answer_indices)
+    draft = apply_additions(draft, additions, pilot=pilot)
+    if replacement:
+        if has_choice_key:
+            return with_choice_mark(draft, replacement, pilot=pilot)
+        if pilot:
+            return with_structured_mark(draft, replacement)
+        return with_generic_mark(draft, {"key": replacement})
     return draft

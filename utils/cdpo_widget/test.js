@@ -37,6 +37,24 @@ function resume() {
 
 function save() { if (previewNumber !== null) return; try { sessionStorage.setItem(storageKey, JSON.stringify(state)); } catch {} }
 const esc = value => String(value).replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+// Only our own <mark> tags become markup, including for phrases containing HTML.
+function makeHighlighter(phrases) {
+  if (!Array.isArray(phrases)) return esc;
+  const terms = phrases.filter(term => typeof term === "string" && term.trim().length)
+    .sort((a, b) => b.length - a.length);
+  if (!terms.length) return esc;
+  const alternatives = terms.map(term => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const matches = new RegExp(alternatives.join("|"), "giu");
+  return value => {
+    const text = String(value);
+    let html = "", end = 0;
+    for (const match of text.matchAll(matches)) {
+      html += esc(text.slice(end, match.index)) + "<mark>" + esc(match[0]) + "</mark>";
+      end = match.index + match[0].length;
+    }
+    return html + esc(text.slice(end));
+  };
+}
 function complete(q,a) {
   if (a.unknown) return true;
   return a.values.length === q.needed && Array.from(a.values).every(Number.isInteger);
@@ -61,11 +79,11 @@ function optionButtons(q,a,multi=false) {
     return '<button type="button" class="pick" data-choice="'+i+'" '+(disabled?"disabled":"")+' aria-pressed="'+selected+'"><span class="marker" aria-hidden="true">'+mark+'</span>'+esc(o)+'</button>';
   }).join('')+'</div>';
 }
-function sortFields(q,a) {
-  return '<div class="list">'+q.rows.map((r,j)=>'<fieldset class="sortcard"><legend>'+esc(r)+'</legend><div class="sort-options">'+q.options.map((o,k)=>button("sort-"+j+"-"+k,o,"quiet",'aria-pressed="'+(a.values[j]===k)+'"')).join('')+'</div></fieldset>').join('')+'</div>';
+function sortFields(q,a,highlight) {
+  return '<div class="list">'+q.rows.map((r,j)=>'<fieldset class="sortcard"><legend>'+highlight(r)+'</legend><div class="sort-options">'+q.options.map((o,k)=>button("sort-"+j+"-"+k,o,"quiet",'aria-pressed="'+(a.values[j]===k)+'"')).join('')+'</div></fieldset>').join('')+'</div>';
 }
-function rowFields(q,a) {
-  return '<div class="list">'+q.rows.map((r,j)=>'<div class="row"><label for="field-'+j+'">'+esc(r)+'</label><select id="field-'+j+'" data-field="'+j+'"><option value="">Choisir…</option>'+q.options.map((o,i)=>'<option value="'+i+'" '+(a.values[j]===i?'selected':'')+'>'+esc(o)+'</option>').join('')+'</select></div>').join('')+'</div>';
+function rowFields(q,a,highlight) {
+  return '<div class="list">'+q.rows.map((r,j)=>'<div class="row"><label for="field-'+j+'">'+highlight(r)+'</label><select id="field-'+j+'" data-field="'+j+'"><option value="">Choisir…</option>'+q.options.map((o,i)=>'<option value="'+i+'" '+(a.values[j]===i?'selected':'')+'>'+esc(o)+'</option>').join('')+'</select></div>').join('')+'</div>';
 }
 function imageFields(q,a) {
   function attributes(index) {
@@ -82,9 +100,9 @@ function orderFields(q,a) {
   const order=a.values.map((v,j)=>'<div class="orderline"><b>'+(j+1)+'</b><span>'+esc(q.options[v])+'</span>'+button('remove-'+v,'Retirer','move','aria-label="'+esc("Retirer : "+q.options[v])+'"')+'</div>').join('');
   return (available?'<h3 class="subhead">Étapes à placer</h3><div class="list">'+available+'</div>':'')+'<h3 class="subhead">Ton ordre</h3><div class="list">'+(order||'<p class="soft">Aucune étape placée.</p>')+'</div>';
 }
-function questionFields(q,a) {
-  if(q.mode==="sort") return sortFields(q,a);
-  if(q.rows) return rowFields(q,a);
+function questionFields(q,a,highlight) {
+  if(q.mode==="sort") return sortFields(q,a,highlight);
+  if(q.rows) return rowFields(q,a,highlight);
   if(q.mode==="image") return imageFields(q,a);
   if(q.mode==="order") return orderFields(q,a);
   return optionButtons(q,a,q.mode==="multiple");
@@ -110,8 +128,19 @@ function test() {
   const heading='<div class="navrow"><span class="testtitle">CDPO Pre-assessment</span><span class="soft">Question '+number+
     (preview ? '' : ' sur '+questions.length)+'</span></div>';
   const bar=preview ? '' : '<div class="bar" aria-hidden="true"><span style="width:'+((i+1)*100/questions.length)+'%"></span></div>';
-  const body='<section class="card"><p class="eyebrow">'+esc(labels[q.mode])+'</p><h1 class="question" data-heading tabindex="-1">'+esc(q.prompt)+'</h1>'+
-    illustration(q)+'<p class="instruction">'+esc(instruction(q))+'</p>'+questionFields(q,a)+
+  const display = q.display || {};
+  const size = ["compact","standard","large"].includes(display.size) ? display.size : "auto";
+  const color = ["blue","green"].includes(display.highlight_color) ? display.highlight_color : "yellow";
+  const highlight = makeHighlighter(display.highlights);
+  const prompt = String(q.prompt ?? "");
+  const longPrompt = prompt.length > 190 || prompt.split("\n").length > 2;
+  const contextOpen = root.querySelector(".question-context[open]")?.dataset.question === String(number);
+  const context = typeof display.context === "string" && display.context.trim()
+    ? '<details class="question-context" data-question="'+esc(number)+'"'+(contextOpen ? ' open' : '')+'>'+
+      '<summary>Lire le contexte</summary><p>'+highlight(display.context)+'</p></details>' : "";
+  const body='<section class="card question-card size-'+size+' highlight-'+color+'"><p class="eyebrow">'+esc(labels[q.mode])+'</p>'+
+    '<h1 class="question'+(longPrompt ? ' long-prompt' : '')+'" data-heading tabindex="-1">'+highlight(prompt)+'</h1>'+
+    context+illustration(q)+'<p class="instruction">'+esc(instruction(q))+'</p>'+questionFields(q,a,highlight)+
     '<div class="unknown">'+button("unknown","Je ne sais pas encore","quiet",'aria-pressed="'+a.unknown+'"')+'</div>';
   if (preview) return heading+body+'</section>';
   return heading+bar+body+'<div class="controls navrow">'+button("previous","Précédente","quiet",i===0?"disabled":"")+button("next",i===questions.length-1?"Revoir mes réponses":"Suivante","button",complete(q,a)?"":"disabled")+'</div>'+(tally()===questions.length && i<questions.length-1?'<div class="actions">'+button('review','Revenir à la relecture','quiet')+'</div>':'')+'</section><details><summary>Aller à une question</summary>'+mapTiles()+'</details>';
@@ -121,6 +150,7 @@ function review() {
   return '<section class="hero"><p class="eyebrow">CDPO Pre-assessment</p><h1 data-heading tabindex="-1">Relire mes réponses</h1><p>'+ (left?'Il reste '+left+' question'+(left>1?'s':'')+' à compléter.':'Tes '+questions.length+' réponses sont prêtes. Tu peux encore les modifier avant de voir la correction.')+'</p></section><section class="card"><h2>Mes questions</h2><p class="soft">Sélectionne une question pour retrouver ton choix.</p>'+mapTiles()+'<div class="actions">'+(left?button("unfinished","Reprendre les questions à compléter"):button("submit","Terminer et voir mon bilan"))+'</div></section>';
 }
 function render() {
+  root.className = state.screen === "test" ? "question-page" : "";
   root.innerHTML=({intro,test,review})[state.screen]();
 }
 function updateAnswer(control) {

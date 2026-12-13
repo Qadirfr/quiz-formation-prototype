@@ -6,6 +6,7 @@ from functools import lru_cache
 from typing import Any, Dict, List, Optional
 
 from utils.db_runtime import get_connection, get_database_mode
+from utils.question_display import with_correction_highlights
 
 
 def _pg() -> bool:
@@ -585,4 +586,4 @@ def get_attempt_answers(attempt_id: int) -> List[Dict[str, Any]]:
             except Exception:
                 snapshot = {}
         item["question_snapshot_json"] = snapshot if isinstance(snapshot, dict) else {}
-    return rows
+    return [with_correction_highlights(item) for item in rows]

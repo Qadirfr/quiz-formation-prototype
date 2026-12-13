@@ -245,6 +245,7 @@ _PRESENTATION_FIELDS = ("question", "explanation", "presentation_image")
 def save_question_presentation(quiz_id, index, original_question, updated_question):
     """Edit a saved question in place, rejecting stale edits to the same question."""
     from utils.cdpo_preassessment import is_prepared_pilot
+    from utils.choice_labels import choice_labels, with_choice_labels
 
     if not isinstance(updated_question.get("question"), str) or not updated_question["question"].strip():
         raise ValueError("Saisis un énoncé avant d’enregistrer.")
@@ -267,13 +268,27 @@ def save_question_presentation(quiz_id, index, original_question, updated_questi
         if index >= len(questions) or questions[index] != original_question:
             return False
         current = questions[index]
-        changed = [key for key in _PRESENTATION_FIELDS if current.get(key) != updated_question.get(key)]
+        pilot = is_prepared_pilot(quiz)
+        draft = dict(current)
+        old_labels = choice_labels(current, is_pilot=pilot)
+        if old_labels:
+            new_labels = choice_labels(updated_question, is_pilot=pilot)
+            if new_labels != old_labels:
+                # Derive the new answer key from the existing question. The
+                # caller edits labels, never scores or the winning choice.
+                draft = with_choice_labels(current, new_labels, is_pilot=pilot)
+        for key in _PRESENTATION_FIELDS:
+            if updated_question.get(key) is None:
+                draft.pop(key, None)
+            else:
+                draft[key] = updated_question[key]
+        changed = [key for key in current.keys() | draft.keys() if current.get(key) != draft.get(key)]
         if not changed:
             return True
 
         # A CDPO attempt can resume on another worker. Store only the changed
         # fields, once per edit, to reconstruct the presentation at its start.
-        if is_prepared_pilot(quiz):
+        if pilot:
             now = datetime.now(timezone.utc)
             if pg:
                 now = conn.execute("SELECT clock_timestamp() AS ts").fetchone()["ts"]
@@ -281,11 +296,7 @@ def save_question_presentation(quiz_id, index, original_question, updated_questi
                 "at": now.isoformat(), "case_id": current["case_id"],
                 "previous": {key: current.get(key) for key in changed},
             })
-        for key in changed:
-            if updated_question.get(key) is None:
-                current.pop(key, None)
-            else:
-                current[key] = updated_question[key]
+        questions[index] = draft
         conn.execute(f"UPDATE saved_quizzes SET quiz_json = {mark} WHERE id = {mark}", (_json_db(quiz), quiz_id))
         conn.commit()
         return True

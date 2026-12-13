@@ -382,18 +382,22 @@ function appendIllustration(card, q) {
   card.append(figure);
 }
 
+function singlePreview() {
+  return args.preview === true && !args.full_preview;
+}
+
 function questionScreen() {
   const i = state.index;
   const q = questions[i];
   const answer = state.answers[i];
-  const number = args.preview ? args.number || i + 1 : i + 1;
+  const number = singlePreview() ? args.number || i + 1 : i + 1;
   const header = element("header");
   header.append(element("strong", "", args.title || "CDPO · Domaine 1"), element("span", "",
-    "Question " + number + (args.preview ? "" : " sur " + questions.length)));
+    "Question " + number + (singlePreview() ? "" : " sur " + questions.length)));
   header.tabIndex = -1;
   header.dataset.heading = "";
   root.append(header);
-  if (!args.preview) {
+  if (!singlePreview()) {
     const progress = element("progress");
     progress.max = questions.length;
     progress.value = i + 1;
@@ -420,7 +424,7 @@ function questionScreen() {
   skip.setAttribute("aria-pressed", String(answer.unknown));
   unknown.append(skip);
   card.append(unknown);
-  if (!args.preview) {
+  if (!singlePreview()) {
     const nav = element("nav", "navigation");
     nav.setAttribute("aria-label", "Navigation entre les questions");
     const previous = control("Précédente", () => navigate("question", i - 1), {action: "previous"});
@@ -435,7 +439,7 @@ function questionScreen() {
     card.append(nav);
   }
   root.append(card);
-  if (!args.preview) {
+  if (!singlePreview()) {
     const map = element("details", "quick-map");
     map.append(element("summary", "", "Aller à une question"), answerMap());
     root.append(map);
@@ -462,6 +466,13 @@ function reviewScreen() {
     const first = state.answers.findIndex((a, i) => !isComplete(questions[i], a));
     actions.append(control("Aller à la première question à compléter", () =>
       navigate("question", first), {action: "unfinished"}, "primary"));
+  } else if (args.preview) {
+    // The trainer's rehearsal never sends answers, even after all 40 questions.
+    const close = control("Terminer le test et revenir à l’éditeur", () => {
+      close.disabled = true;
+      post("streamlit:setComponentValue", {dataType: "json", value: {close_preview: true, version: args.version}});
+    }, {action: "finish-preview"}, "primary");
+    actions.append(close);
   } else {
     const submit = control(pending ? "Enregistrement…" : "Terminer et voir mon bilan", () => {
       if (pending) return;
@@ -490,7 +501,7 @@ function reviewScreen() {
 
 function render() {
   root.replaceChildren();
-  if (state.screen === "review" && !args.preview) reviewScreen();
+  if (state.screen === "review" && !singlePreview()) reviewScreen();
   else questionScreen();
 }
 
@@ -503,7 +514,7 @@ window.addEventListener("message", event => {
   parentOrigin = event.origin;
   const next = event.data.args;
   if (!Array.isArray(next?.questions) || !next.questions.length) return;
-  const key = JSON.stringify(["cdpo-domain-1", next.scope, next.attempt_id, next.version, next.preview, next.number]);
+  const key = JSON.stringify(["cdpo-domain-1", next.scope, next.attempt_id, next.version, next.preview, next.full_preview, next.number]);
   // Streamlit also sends render on frame resize, including when a native
   // disclosure opens. Keep the existing DOM, focus and pending submission.
   if (draftKey === key && args.title === next.title) return;

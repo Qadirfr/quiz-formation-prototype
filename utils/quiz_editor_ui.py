@@ -98,8 +98,32 @@ def _structured_key_controls(question, form_key):
     return selected if selected != key else None
 
 
+def _trainer_preview(quiz_id):
+    """This control reads the saved quiz only when a trainer opens the rehearsal."""
+    if quiz_id != 4:
+        return
+    from utils import domain_player
+
+    flag = "domain_full_preview_active"
+    if not st.session_state.get(flag):
+        st.button("Tester les 40 questions", key="domain_full_preview_open",
+                  on_click=st.session_state.update, args=({flag: True},))
+        return
+    st.button("Revenir à l’éditeur", key="domain_full_preview_close",
+              on_click=st.session_state.update, args=({flag: False},))
+    quiz = database.load_quiz(quiz_id)
+    if domain_player.supports(quiz, quiz_id):
+        st.caption("Aperçu formateur du quiz enregistré. Tu peux parcourir les 40 questions sans créer de tentative.")
+        if domain_player.render_trainer_preview(quiz):
+            st.session_state[flag] = False
+            st.rerun()
+    else:
+        st.info("L’aperçu complet est disponible pour le quiz autonome du domaine 1.")
+
+
 def render_editor(quiz_id, render_generic):
     """Loaded only when a trainer opens the editor for the selected history entry."""
+    _trainer_preview(quiz_id)
     if not st.toggle("Modifier une question", key=f"edit_quiz_{quiz_id}"):
         st.session_state.pop(_STATE, None)
         return

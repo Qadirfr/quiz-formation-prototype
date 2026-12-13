@@ -300,3 +300,13 @@ def render_preview(draft, *, quiz, index):
     version = question_version(shown)
     _component()(questions=shown, preview=True, number=index + 1, title=quiz.get("quiz_title", "Domaine 1"),
                  attempt_id=0, version=version, scope="preview", key=f"domain_preview_{version}", default=None)
+
+
+def render_trainer_preview(quiz):
+    """Run a full rehearsal in the trainer's browser and return only its close action."""
+    shown = public_questions(quiz["questions"])
+    version = question_version(shown)
+    result = _component()(questions=shown, preview=True, full_preview=True, title=quiz.get("quiz_title", "Domaine 1"),
+                          attempt_id=0, version=version, scope="trainer-full", key=f"domain_full_preview_{version}",
+                          default=None)
+    return result == {"close_preview": True, "version": version}

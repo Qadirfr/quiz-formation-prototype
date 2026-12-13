@@ -577,3 +577,102 @@ def test_new_ordinary_blank_keeps_a_token_per_slot(saved_pilot):
     assert saved['blanks'][0] == q['blanks'][0]
     assert saved['correct_answers'] == ['relire', 'relire'] and saved['word_bank'].count('relire') == 2
     assert usable_word_bank(saved['word_bank'], saved['correct_answers'])
+
+
+def test_question_display_preview_persistence_and_previous_attempt(saved_pilot):
+    quiz_id, questions = saved_pilot
+    original_quiz = db.load_quiz(quiz_id)
+    original_item = cdpo.from_prepared_quiz(original_quiz)[0]
+    app = _open_element_editor(quiz_id, 0)
+
+    def setting(label):
+        return next(field for field in app.selectbox if field.label == label)
+
+    def learner_preview():
+        _submit_editor(app, preview=True)
+        assert not app.error
+        return json.loads(app.get('component_instance')[0].proto.json_args)['questions'][0]
+
+    # Opening and saving without changing any setting leaves the old quiz intact.
+    assert setting('Taille du texte').value == 'auto'
+    _submit_editor(app)
+    assert db.load_quiz(quiz_id) == original_quiz
+
+    prompt = 'Quels indices faut-il vérifier dans le registre ?'
+    context = 'Le dossier contient une note et un registre.'
+    explanation = 'La preuve attendue porte le code INDICE-CORRIGÉ.'
+    _editor_text(app, 'Énoncé').input(prompt)
+    _editor_text(app, 'Explication du corrigé').input(explanation)
+    setting('Taille du texte').set_value('compact')
+    setting('Couleur du surlignage').set_value('blue')
+    _editor_text(app, 'Passages à surligner (un par ligne)').input('registre\nINDICE-CORRIGÉ')
+    _editor_text(app, 'Contexte à déplier').input(context)
+    view = learner_preview()
+    correction_preview = next(part.value for part in app.markdown if 'INDICE-CORRIGÉ' in part.value)
+    assert ':blue-background[INDICE-CORRIGÉ]' in correction_preview
+    assert view['display'] == {'size': 'compact', 'highlight_color': 'blue',
+                               'highlights': ['registre'], 'context': context}
+    assert view['prompt'] == prompt and view['options'] == original_item['options']
+    assert 'key' not in view and 'explanation' not in view
+    assert 'INDICE-CORRIGÉ' not in json.dumps(view, ensure_ascii=False)
+    assert db.load_quiz(quiz_id) == original_quiz
+
+    _submit_editor(app)
+    assert not app.error
+    saved = db.load_quiz(quiz_id)
+    assert saved['questions'][1:] == questions[1:]
+    expected = {**view['display'], 'highlights': ['registre', 'INDICE-CORRIGÉ']}
+    assert saved['questions'][0]['display'] == expected
+    assert saved['questions'][0]['explanation'] == explanation
+    assert not db.save_question_presentation(quiz_id, 0, questions[0], questions[0])
+    item = cdpo.from_prepared_quiz(saved)[0]
+    assert cdpo.public_questions([item])[0] == view
+    graded = cdpo.grade([{'unknown': False, 'values': item['key']}], [item])[0]
+    assert item['key'] == original_item['key'] and graded['score'] == 1
+    assert graded['question']['display'] == expected
+    assert cdpo.questions(datetime(2026, 1, 1), source=saved)[0] == original_item
+
+    from utils import learner_db
+    learner_db.init_learner_db.cache_clear()
+    try:
+        learner = learner_db.create_or_get_learner('Lecteur', f'lecture-{quiz_id}@example.invalid')
+        title = f'Lisibilité {quiz_id}'
+        attempt = learner_db.start_or_resume_learner_attempt(learner['id'], title)
+        items = cdpo.from_prepared_quiz(saved)
+        items[1]['explanation'] = explanation  # Same text on a question without presentation settings.
+        results = cdpo.grade([{'unknown': False, 'values': q['key']} for q in items], items)
+        learner_db.submit_graded_attempt(attempt, learner['id'], title, results, lambda _: 'Acquis')
+        report = learner_db.get_attempt_answers(attempt)
+        assert report[0]['explanation'] == correction_preview
+        assert report[1]['explanation'] == explanation
+        assert report[0]['question_snapshot_json']['explanation'] == explanation
+        placeholder = '%s' if os.getenv('QUIZ_ACCESS_TEST_DSN') else '?'
+        with learner_db.get_connection() as conn:
+            raw = conn.execute(f'SELECT explanation FROM learner_answers WHERE attempt_id={placeholder} '
+                               'AND question_index=1', (attempt,)).fetchone()
+        assert raw['explanation'] == explanation
+    finally:
+        learner_db.init_learner_db.cache_clear()
+
+    app.toggle[0].set_value(False).run()
+    app.toggle[0].set_value(True).run()
+    assert setting('Taille du texte').value == 'compact'
+    assert setting('Couleur du surlignage').value == 'blue'
+    assert _editor_text(app, 'Contexte à déplier').value == context
+
+
+def test_display_highlights_escaped_literal_and_safe_defaults():
+    from utils.question_display import highlighted_markdown, normalized_display, with_correction_highlights
+
+    assert normalized_display(None) == {}
+    assert normalized_display({'size': 'auto', 'context': '', 'highlights': []}) == {}
+    text = '**Lire** Art. 7(1), REGISTRE et [<b>].'
+    display = {'highlights': ['Art. 7(1)', 'registre', '[<b>]'], 'highlight_color': 'blue'}
+    assert highlighted_markdown(text, {}) == text
+    assert highlighted_markdown(text, display) == (
+        r'**Lire** :blue-background[Art. 7\(1\)], :blue-background[REGISTRE] et '
+        r':blue-background[\[\<b\>\]].')
+    generic = {'explanation': text, 'question_snapshot_json': {'display': display}}
+    assert with_correction_highlights(generic) == generic
+    with pytest.raises(ValueError):
+        normalized_display({'highlight_color': '<invalid>', 'highlights': ['registre']}, strict=True)

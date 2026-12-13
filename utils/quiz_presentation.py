@@ -5,6 +5,7 @@ from html import escape
 import streamlit as st
 
 from utils import cdpo_preassessment as cdpo
+from utils.question_display import highlighted_markdown
 
 
 def render_presentation_image(image):
@@ -26,7 +27,8 @@ def render_presentation_image(image):
 
 
 def render_question_preview(draft, *, quiz, render_generic, index):
-    if cdpo.is_prepared_pilot(quiz):
+    pilot = cdpo.is_prepared_pilot(quiz)
+    if pilot:
         cdpo.render_question_preview(draft, quiz=quiz)
     else:
         identity = f"{quiz.get('quiz_title', '')}/{index}/{draft.get('question', '')}"
@@ -35,4 +37,7 @@ def render_question_preview(draft, *, quiz, render_generic, index):
     if draft.get("explanation"):
         with st.expander("Aperçu de l’explication après la remise"):
             with st.container(key="quiz_text_editor_explanation"):
-                st.markdown(draft["explanation"])
+                explanation = draft["explanation"]
+                if pilot:
+                    explanation = highlighted_markdown(explanation, draft.get("display"))
+                st.markdown(explanation)

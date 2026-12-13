@@ -93,3 +93,66 @@ with st.form("questions"):
     at.button[0].click().run()
     assert not at.exception
     assert at.session_state["submitted"] == {"key": [1, 0]}
+
+
+def test_native_context_preserves_legacy_import_fields_and_media():
+    from utils.generic_display_context import with_generic_context
+
+    media = {"type": "image", "caption": "Plan"}
+    context = {"label": "Observation", "description": "Pièce jointe", "media": media,
+               "collapsible": False, "source": "Dossier"}
+    original = {"question": "Quelle situation retenir ?", "case_study": context}
+    assert with_generic_context(original, None) is original
+    edits = {"text": "Pièce jointe", "collapsed": False}
+    assert with_generic_context(original, edits) is original
+    updated = with_generic_context(original, {"text": "Notes du dossier", "collapsed": True})
+    assert updated["case_study"] == {**context, "description": "Notes du dossier",
+                                     "collapsible": True, "expanded": False}
+    assert original["case_study"]["description"] == "Pièce jointe"
+    without_text = with_generic_context(updated, {"text": "", "collapsed": True})
+    assert "description" not in without_text["case_study"]
+    assert without_text["case_study"]["media"] == media
+    assert with_generic_context({}, {"text": "", "collapsed": True}) == {}
+
+
+def test_trainer_previews_and_saves_folded_context_using_the_native_player(monkeypatch, tmp_path, request):
+    from pathlib import Path
+    from secrets import token_urlsafe
+    import streamlit as st
+    from streamlit.testing.v1 import AppTest
+    from utils import database as db, learner_db, question_bank, session_db
+
+    monkeypatch.setenv("APP_DATABASE_MODE", "sqlite")
+    monkeypatch.setenv("SQLITE_DB_PATH", str(tmp_path / "context.sqlite"))
+    credential = token_urlsafe(24)
+    monkeypatch.setenv("QUIZ_TRAINER_PASSWORD", credential)
+    initializers = (db.init_quiz_history_db, learner_db.init_learner_db, session_db.init_session_db,
+                    question_bank.init_question_bank_db)
+    for initialize in initializers:
+        initialize.cache_clear()
+        request.addfinalizer(initialize.cache_clear)
+    st.cache_resource.clear()
+    request.addfinalizer(st.cache_resource.clear)
+    question = {"type": "single_choice", "question": "Quel document retenir ?",
+                "options": ["Le relevé", "Le registre"], "correct_answer": "B"}
+    quiz_id = db.save_quiz({"questions": [question]}, title="Quiz de lecture")
+    at = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=45)
+    at.secrets = {}
+    at.run()
+    at.text_input(key="login_trainer_password").input(credential)
+    next(b for b in at.button if b.label == "Entrer comme formateur").click().run()
+    assert not at.exception
+    at.toggle(key=f"edit_quiz_{quiz_id}").set_value(True).run()
+    context = "Le registre a été mis à jour hier."
+    next(f for f in at.text_area if f.label == "Contexte repliable").input(context)
+    next(b for b in at.button if b.label == "Aperçu stagiaire").click().run()
+    assert not at.exception
+    rendered = next(e for e in at.expander if e.label == "Lire le contexte")
+    assert not rendered.proto.expanded
+    assert any(item.value == context for item in rendered.markdown)
+    assert db.load_quiz(quiz_id)["questions"] == [question]
+    next(b for b in at.button if b.label == "Enregistrer pour les prochaines tentatives").click().run()
+    assert not at.exception and not at.error
+    saved = db.load_quiz(quiz_id)["questions"][0]
+    assert saved == {**question, "context": {"title": "Lire le contexte", "text": context,
+                                              "collapsible": True, "expanded": False}}

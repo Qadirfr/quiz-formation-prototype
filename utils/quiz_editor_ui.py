@@ -11,12 +11,14 @@ from utils import cdpo_preassessment as cdpo
 from utils import database
 from utils.choice_feedback import render_choice_feedback
 from utils.choice_labels import choice_labels
+from utils.generic_display_context import render_generic_context, with_generic_context
 from utils.mark_choices import choice_mark
 from utils.mark_generic_ui import render_generic_mark
 from utils.mark_structured import structured_mark
 from utils.pilot_response_fields import response_fields
 from utils.quiz_answer_edit import update_responses
 from utils.question_additions_ui import addition_controls
+from utils.question_display import normalized_display, render_display_controls
 from utils.visual_hotspots import MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS
 
 
@@ -133,6 +135,8 @@ def render_editor(quiz_id, render_generic):
     with st.form(form_key):
         prompt = st.text_area("Énoncé", value=question.get("question") or "",
                               height=160, key=form_key + "_prompt")
+        display = render_display_controls(question, form_key + "_display") if is_pilot else None
+        context_edits = None if is_pilot else render_generic_context(question, form_key)
         labels = choice_labels(question, is_pilot=is_pilot)
         edited_labels = []
         response_edits = {}
@@ -203,6 +207,15 @@ def render_editor(quiz_id, render_generic):
     if preview or save:
         try:
             presentation = _draft(question, prompt, explanation, upload, remove, caption, alt, is_pilot)
+            if display is not None:
+                layout = normalized_display(display, strict=True)
+                if layout != normalized_display(question.get("display")):
+                    if layout:
+                        presentation["display"] = layout
+                    else:
+                        presentation.pop("display", None)
+            if context_edits is not None:
+                presentation = with_generic_context(presentation, context_edits)
             changes = dict(labels=edited_labels if labels else None, response_edits=response_edits,
                            answer_indices=answer_indices, feedback_edits=feedback_edits, additions=additions)
             draft = update_responses(presentation, pilot=is_pilot, **changes)
@@ -210,7 +223,9 @@ def render_editor(quiz_id, render_generic):
                 page["preview"] = index, draft
             elif draft == question:
                 st.info("La version enregistrée contient déjà ces modifications.")
-            elif database.save_question_presentation(quiz_id, index, question, presentation, **changes):
+            elif database.save_question_presentation(
+                quiz_id, index, question, presentation, context_edits=context_edits, **changes
+            ):
                 page["revision"] += 1
                 questions[index] = draft
                 page["saved"] = True

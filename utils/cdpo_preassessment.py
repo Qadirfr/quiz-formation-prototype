@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 
 from utils.mark_structured import matching_options
+from utils.question_display import learner_display, normalized_display
 
 TITLE = "CDPO Pre-assessment · Essai interactif"
 PILOT_GROUP = "test-cdpo"
@@ -38,6 +39,9 @@ def from_prepared_quiz(quiz):
         }
         if q.get("presentation_image"):
             item["presentation_image"] = q["presentation_image"]
+        display = normalized_display(q.get("display"))
+        if display:
+            item["display"] = display
         typ = q["type"]
         if typ == "single_choice":
             options = [v for v in q["options"] if v.rstrip(".") != "Je ne sais pas encore"]
@@ -137,10 +141,14 @@ def questions(started_at=None, *, source=None):
 
 
 def public_questions(items=None):
-    return [
-        {**{k: q[k] for k in PUBLIC_FIELDS if k in q}, "needed": len(q["key"])}
-        for q in (questions() if items is None else items)
-    ]
+    public = []
+    for q in (questions() if items is None else items):
+        item = {**{k: q[k] for k in PUBLIC_FIELDS if k in q}, "needed": len(q["key"])}
+        display = learner_display(q.get("display"), [q["prompt"], *q.get("rows", [])])
+        if display:
+            item["display"] = display
+        public.append(item)
+    return public
 
 
 def render_question_preview(draft, *, quiz):
@@ -197,6 +205,13 @@ def grade(answers, items=None):
         }
         if q.get("presentation_image"):
             snapshot["presentation_image"] = q["presentation_image"]
+        if q.get("display"):
+            display = normalized_display(q["display"])
+            snapshot["display"] = display
+            if display.get("context"):
+                # The shared results screen uses the native case-context representation.
+                snapshot["context"] = {"title": "Lire le contexte", "text": display["context"],
+                                       "collapsible": True, "expanded": False}
         results.append(dict(
             question_index=i, question=snapshot, is_correct=correct, score=int(correct),
             user_answer=["Je ne sais pas encore"] if unknown else _labels(q, values),

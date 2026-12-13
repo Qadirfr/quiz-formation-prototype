@@ -244,12 +244,14 @@ _PRESENTATION_FIELDS = ("question", "explanation", "presentation_image")
 
 def save_question_presentation(
     quiz_id, index, original_question, updated_question, *, response_edits=None, answer_indices=None,
-    feedback_edits=None, labels=None, additions=None
+    feedback_edits=None, labels=None, additions=None, context_edits=None
 ):
     """Apply edits and optional additions to one question. The input text precedes additions."""
     from utils.cdpo_preassessment import is_prepared_pilot
     from utils.choice_labels import choice_labels
+    from utils.generic_display_context import with_generic_context
     from utils.quiz_answer_edit import update_responses
+    from utils.question_display import normalized_display
 
     if not isinstance(updated_question.get("question"), str) or not updated_question["question"].strip():
         raise ValueError("Saisis un énoncé avant d’enregistrer.")
@@ -281,6 +283,16 @@ def save_question_presentation(
                 presentation.pop(key, None)
             else:
                 presentation[key] = updated_question[key]
+        if updated_question.get("display") != current.get("display"):
+            layout = normalized_display(updated_question.get("display"), strict=True)
+            if layout:
+                presentation["display"] = layout
+            else:
+                presentation.pop("display", None)
+        if context_edits is not None:
+            if pilot:
+                raise ValueError("Renseigne le contexte du pré-assessment dans les réglages d’affichage.")
+            presentation = with_generic_context(presentation, context_edits)
         draft = update_responses(
             presentation, pilot=pilot, labels=labels, response_edits=response_edits,
             answer_indices=answer_indices, feedback_edits=feedback_edits, additions=additions,

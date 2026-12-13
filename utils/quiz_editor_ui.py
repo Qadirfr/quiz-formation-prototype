@@ -257,4 +257,4 @@ def render_editor(quiz_id, render_generic):
 
         st.markdown("#### Aperçu stagiaire")
         render_question_preview(page["preview"][1], quiz=quiz, render_generic=render_generic,
-                                index=indexes.index(index) + 1)
+                                index=indexes.index(index) + 1, quiz_id=quiz_id)

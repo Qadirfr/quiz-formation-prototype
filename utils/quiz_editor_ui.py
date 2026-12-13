@@ -9,6 +9,7 @@ from PIL import Image, ImageOps
 
 from utils import cdpo_preassessment as cdpo
 from utils import database
+from utils.choice_labels import choice_labels, correct_choice_indices, with_choice_labels
 from utils.visual_hotspots import MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS
 
 
@@ -103,6 +104,21 @@ def render_editor(quiz_id, render_generic):
     with st.form(form_key):
         prompt = st.text_area("Énoncé", value=question.get("question") or "",
                               height=160, key=form_key + "_prompt")
+        labels = choice_labels(question, is_pilot=is_pilot)
+        edited_labels = []
+        if labels:
+            st.markdown("**Choix de réponse**")
+            correct = correct_choice_indices(question, is_pilot=is_pilot)
+            for position, label in enumerate(labels):
+                letter = chr(ord("A") + position)
+                edited_labels.append(st.text_area(
+                    f"Choix {letter}", value=label, height=80,
+                    key=f"{form_key}_choice_{position}",
+                ))
+                if position in correct:
+                    st.caption(f"Le choix {letter} est une bonne réponse.")
+            if is_pilot:
+                st.caption("Le bouton « Je ne sais pas encore » est commun aux questions du pré-assessment.")
         explanation = st.text_area("Explication du corrigé", value=question.get("explanation") or "",
                                    key=form_key + "_explanation")
         image = question.get("presentation_image") or {}
@@ -123,6 +139,8 @@ def render_editor(quiz_id, render_generic):
     if preview or save:
         try:
             draft = _draft(question, prompt, explanation, upload, remove, caption, alt, is_pilot)
+            if labels:
+                draft = with_choice_labels(draft, edited_labels, is_pilot=is_pilot)
             if preview:
                 page["preview"] = index, draft
             elif draft == question:

@@ -16,6 +16,7 @@ from utils.mark_generic_ui import render_generic_mark
 from utils.mark_structured import structured_mark
 from utils.pilot_response_fields import response_fields
 from utils.quiz_answer_edit import update_responses
+from utils.question_additions_ui import addition_controls
 from utils.visual_hotspots import MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS
 
 
@@ -181,6 +182,7 @@ def render_editor(quiz_id, render_generic):
                 answer_indices = _structured_key_controls(question, form_key)
         else:
             answer_indices = render_generic_mark(question, form_key)
+        additions = addition_controls(question, form_key, pilot=is_pilot)
         explanation = st.text_area("Explication du corrigé", value=question.get("explanation") or "",
                                    key=form_key + "_explanation")
         image = question.get("presentation_image") or {}
@@ -200,19 +202,15 @@ def render_editor(quiz_id, render_generic):
 
     if preview or save:
         try:
-            draft = _draft(question, prompt, explanation, upload, remove, caption, alt, is_pilot)
-            draft = update_responses(
-                draft, pilot=is_pilot, labels=edited_labels if labels else None, response_edits=response_edits,
-                answer_indices=answer_indices, feedback_edits=feedback_edits,
-            )
+            presentation = _draft(question, prompt, explanation, upload, remove, caption, alt, is_pilot)
+            changes = dict(labels=edited_labels if labels else None, response_edits=response_edits,
+                           answer_indices=answer_indices, feedback_edits=feedback_edits, additions=additions)
+            draft = update_responses(presentation, pilot=is_pilot, **changes)
             if preview:
                 page["preview"] = index, draft
             elif draft == question:
                 st.info("La version enregistrée contient déjà ces modifications.")
-            elif database.save_question_presentation(
-                quiz_id, index, question, draft, response_edits=response_edits,
-                answer_indices=answer_indices, feedback_edits=feedback_edits,
-            ):
+            elif database.save_question_presentation(quiz_id, index, question, presentation, **changes):
                 page["revision"] += 1
                 questions[index] = draft
                 page["saved"] = True

@@ -372,3 +372,208 @@ def test_generic_choice_feedback_preserves_positions_and_clears_legacy_fallback(
     assert _feedback_text(edited, 1, 'Oui') == ''
     assert edited['explanation'] == before['explanation']
     assert before['feedbacks'] == {'VRAI': 'Précision ancienne.'}
+
+
+def _open_element_editor(quiz_id, question_index):
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string('from utils.quiz_editor_ui import render_editor\n'
+                              'import streamlit as st\n'
+                              'def generic_preview(draft, index, **kwargs):\n'
+                              '    st.json(draft)\n'
+                              f'render_editor({quiz_id}, generic_preview)')
+    app.secrets = {}
+    app.run()
+    app.toggle[0].set_value(True).run()
+    app.selectbox[0].set_value(question_index).run()
+    assert not app.exception
+    return app
+
+
+def _editor_text(app, label):
+    return next(f for f in [*app.text_area, *app.text_input] if f.label == label)
+
+
+def _submit_editor(app, *, preview=False):
+    label = 'Aperçu stagiaire' if preview else 'Enregistrer pour les prochaines tentatives'
+    next(button for button in app.button if button.label == label).click().run()
+    assert not app.exception
+
+
+def test_add_card_to_question_18_preserves_attempt_and_rejects_stale_retry(saved_pilot):
+    from utils import learner_db
+
+    _, questions = saved_pilot
+    idx = 17
+    nodes = []
+    for i, card in enumerate(['Préparer le dossier', 'Signer le document', 'Envoyer le courrier']):
+        target = f'S{i+2}' if i < 2 else 'END'
+        choices = [{'id': code, 'label': label, 'next': target, 'score': int(n == i % 2),
+                    'consequence': 'Suite du classement'}
+                   for n, (code, label) in enumerate([('A', 'En interne'), ('B', 'À transmettre')])]
+        nodes.append({'id': f'S{i+1}', 'prompt': card, 'choices': choices})
+    questions[idx] = {**questions[idx], 'type': 'branching_scenario', 'options': [], 'scenario_start': 'S1',
+                      'scenario_nodes': nodes}
+    quiz_id = db.save_quiz({'questions': questions}, title='Tri du jour')
+    ids_before = [row['id'] for row in db.list_saved_quizzes()]
+    learner_db.init_learner_db.cache_clear()
+    try:
+        learner = learner_db.create_or_get_learner('Lecteur', f'lecteur-{quiz_id}@example.invalid')
+        attempt = learner_db.start_or_resume_learner_attempt(learner['id'], f'Tri {quiz_id}')
+        started = learner_db.get_learner_attempt(attempt, learner['id'])['started_at']
+    finally:
+        learner_db.init_learner_db.cache_clear()
+    original_quiz = db.load_quiz(quiz_id)
+    original_row = cdpo.from_prepared_quiz(original_quiz)[idx]
+    app = _open_element_editor(quiz_id, idx)
+    _editor_text(app, 'Nouvelle carte').input('Classer la réponse')
+    next(f for f in app.selectbox if f.label == 'Catégorie de la nouvelle carte').set_value(1)
+    _editor_text(app, 'Énoncé').input('Classe les quatre tâches.')
+    _submit_editor(app, preview=True)
+    assert not app.error
+    view = json.loads(app.get('component_instance')[0].proto.json_args)['questions'][0]
+    assert view['mode'] == 'sort' and view['rows'] == [*original_row['rows'], 'Classer la réponse']
+    assert view['needed'] == 4 and view['prompt'] == 'Classe les quatre tâches.' and 'key' not in view
+    assert db.load_quiz(quiz_id) == original_quiz
+
+    _submit_editor(app)
+    assert not app.error
+    saved = db.load_quiz(quiz_id)
+    assert [row['id'] for row in db.list_saved_quizzes()] == ids_before
+    assert len(saved['questions']) == 20
+    assert saved['questions'][:idx] + saved['questions'][idx+1:] == questions[:idx] + questions[idx+1:]
+    fresh = cdpo.from_prepared_quiz(saved)[idx]
+    assert fresh['key'] == [*original_row['key'], 1]
+    assert cdpo.grade([{'unknown': False, 'values': fresh['key']}], [fresh])[0]['score'] == 1
+    historic = cdpo.questions(started, source=saved)[idx]
+    assert historic == original_row
+    assert cdpo.grade([{'unknown': False, 'values': original_row['key']}], [historic])[0]['score'] == 1
+    stale_command = [('card', {'text': 'Classer la réponse', 'target': 1})]
+    assert not db.save_question_presentation(quiz_id, idx, questions[idx], questions[idx], additions=stale_command)
+    _submit_editor(app)
+    assert not app.error and db.load_quiz(quiz_id) == saved
+
+
+@pytest.mark.parametrize('pilot', [True, False], ids=['preassessment', 'quiz-de-journee'])
+def test_add_pair_previews_and_saves_both_sides_together(saved_pilot, pilot):
+    _, questions = saved_pilot
+    original_pairs = [{'left': 'Première tâche', 'right': 'Bureau'}, {'left': 'Deuxième tâche', 'right': 'Archive'}]
+    item = {**questions[0], 'type': 'matching', 'pairs': original_pairs, 'options': []}
+    if pilot:
+        questions[0] = item
+    else:
+        questions = [item]
+    quiz_id = db.save_quiz({'questions': questions}, title='Association')
+    app = _open_element_editor(quiz_id, 0)
+    _editor_text(app, 'Nouvel élément à associer').input('Troisième tâche')
+    _submit_editor(app)
+    assert app.error and db.load_quiz(quiz_id)['questions'] == questions
+    assert _editor_text(app, 'Nouvel élément à associer').value == 'Troisième tâche'
+    _editor_text(app, 'Réponse de la nouvelle paire').input('Atelier')
+    _submit_editor(app, preview=True)
+    assert not app.error
+    if pilot:
+        view = json.loads(app.get('component_instance')[0].proto.json_args)['questions'][0]
+        assert view['rows'][-1] == 'Troisième tâche' and 'Atelier' in view['options']
+    else:
+        draft = json.loads(app.json[0].value)
+        assert draft['pairs'][-1]['right'] == 'Atelier'
+    assert db.load_quiz(quiz_id)['questions'] == questions
+    _submit_editor(app)
+    assert not app.error
+    saved = db.load_quiz(quiz_id)
+    pairs = saved['questions'][0]['pairs']
+    assert pairs[:-1] == original_pairs and pairs[-1]['left'] == 'Troisième tâche' and pairs[-1]['right'] == 'Atelier'
+    if pilot:
+        q = cdpo.from_prepared_quiz(saved)[0]
+        assert q['options'][q['key'][-1]] == 'Atelier'
+        assert cdpo.grade([{'unknown': False, 'values': q['key']}], [q])[0]['score'] == 1
+    else:
+        from utils.mark_generic import generic_mark
+        mark = generic_mark(saved['questions'][0])
+        assert mark['rows'][-1] == 'Troisième tâche' and mark['options'][mark['key'][-1]] == 'Atelier'
+
+
+def test_add_correct_option_to_multiple_choice_preserves_previous_score(saved_pilot):
+    _, questions = saved_pilot
+    choices = ['Ouvrir', 'Préparer', 'Renvoyer', 'Confirmer']
+    questions[5] = two_answer_question(questions[5], choices)
+    quiz_id = db.save_quiz({'questions': questions}, title='Choix multiples')
+    app = _open_element_editor(quiz_id, 5)
+    _editor_text(app, 'Nouvelle proposition').input('Vérifier la trace')
+    next(f for f in app.checkbox if f.label == 'Cette nouvelle proposition est correcte').set_value(True)
+    _submit_editor(app, preview=True)
+    assert not app.error
+    view = json.loads(app.get('component_instance')[0].proto.json_args)['questions'][0]
+    assert view['needed'] == 3 and view['options'] == [*choices, 'Vérifier la trace'] and 'key' not in view
+    assert db.load_quiz(quiz_id)['questions'] == questions
+    _submit_editor(app)
+    assert not app.error
+    current = db.load_quiz(quiz_id)
+    item = cdpo.from_prepared_quiz(current)[5]
+    assert item['key'] == [1, 3, 4]
+    assert cdpo.grade([{'unknown': False, 'values': [4, 3, 1]}], [item])[0]['score'] == 1
+    historic = cdpo.questions(datetime(2026, 1, 1), source=current)[5]
+    assert historic['options'] == choices and historic['key'] == [1, 3]
+
+
+@pytest.mark.parametrize(('exercise', 'operation', 'values'), [
+    ({'type': 'single_choice', 'options': ['Bleu', 'Vert', 'Rouge', 'Je ne sais pas encore.'],
+      'correct_answer': 'A', 'feedbacks': {'A': 'Précision.', 'D': 'Abstention.'}},
+     'choice', {'text': 'Jaune', 'correct': True}),
+    ({'type': 'ordering', 'items': [{'label': 'A', 'text': 'Signer'}, {'label': 'B', 'text': 'Préparer'}],
+      'correct_order': ['B', 'A']}, 'step', {'text': 'Relire', 'rank': 1}),
+    ({'type': 'fill_blank', 'question': 'Il faut [...].', 'correct_answers': ['relire'],
+      'word_bank': ['relire', 'effacer']}, 'word', {'text': 'imprimer'}),
+    ({'type': 'fill_blank', 'question': 'Il faut [...].', 'correct_answers': ['relire'],
+      'word_bank': ['relire', 'effacer']}, 'blank', {'sentence': 'Puis il faut [...].', 'answer': 'archiver'}),
+], ids=['choix-unique', 'rang', 'distracteur', 'nouveau-trou'])
+def test_additions_are_replayed_from_source_and_versioned(saved_pilot, exercise, operation, values):
+    _, questions = saved_pilot
+    questions[0] = {**questions[0], **exercise}
+    original = questions[0]
+    quiz_id = db.save_quiz({'questions': questions}, title='Éléments supplémentaires')
+    assert db.save_question_presentation(quiz_id, 0, original, original, additions=[(operation, values)])
+    saved = db.load_quiz(quiz_id)
+    item = cdpo.from_prepared_quiz(saved)[0]
+    expected = [item['options'][i] for i in item['key']]
+    if operation == 'choice':
+        assert expected == ['Jaune'] and item['options'] == ['Bleu', 'Vert', 'Rouge', 'Jaune']
+        stored = saved['questions'][0]
+        assert stored['options'][-1] == 'Je ne sais pas encore.'
+        assert stored['feedbacks'] == {'A': 'Précision.', 'E': 'Abstention.'}
+    elif operation == 'step':
+        assert expected == ['Préparer', 'Relire', 'Signer']
+    elif operation == 'word':
+        assert item['options'][-1] == 'imprimer' and expected == ['relire']
+    else:
+        assert expected == ['relire', 'archiver'] and len(item['rows']) == 2
+    assert cdpo.grade([{'unknown': False, 'values': item['key']}], [item])[0]['score'] == 1
+    assert db.quiz_at_attempt_start(saved, datetime(2026, 1, 1))['questions'] == questions
+
+
+def test_make_only_the_new_multiple_choice_correct(saved_pilot):
+    _, questions = saved_pilot
+    questions[5] = two_answer_question(questions[5], ['Étudier', 'Décrire', 'Relire', 'Classer'])
+    q = questions[5]
+    quiz_id = db.save_quiz({'questions': questions}, title='Corrigé renouvelé')
+    assert db.save_question_presentation(quiz_id, 5, q, q, additions=[('choice', {
+        'text': 'Transmettre', 'correct': True})], answer_indices=[])
+    fresh = cdpo.from_prepared_quiz(db.load_quiz(quiz_id))[5]
+    assert fresh['key'] == [4]
+    assert cdpo.grade([{'unknown': False, 'values': [4]}], [fresh])[0]['score'] == 1
+    assert cdpo.grade([{'unknown': False, 'values': [1]}], [fresh])[0]['score'] == 0
+
+
+def test_new_ordinary_blank_keeps_a_token_per_slot(saved_pilot):
+    from utils.interactive_lot2 import usable_word_bank
+
+    q = {'question': 'Pour commencer, il faut [...].', 'type': 'fill_blank', 'correct_answers': ['relire'],
+         'word_bank': ['relire', 'envoyer'], 'blanks': [{'correct_answer': 'relire', 'accepted_answers': ['vérifier']}]}
+    quiz_id = db.save_quiz({'questions': [q]}, title='Mots à placer')
+    assert db.save_question_presentation(quiz_id, 0, q, q, additions=[
+        ('blank', {'sentence': 'Pour terminer, il faut [...].', 'answer': 'relire'})])
+    saved = db.load_quiz(quiz_id)['questions'][0]
+    assert saved['blanks'][0] == q['blanks'][0]
+    assert saved['correct_answers'] == ['relire', 'relire'] and saved['word_bank'].count('relire') == 2
+    assert usable_word_bank(saved['word_bank'], saved['correct_answers'])

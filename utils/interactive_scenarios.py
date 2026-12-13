@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import re
 from typing import Any
+from string import ascii_uppercase
+
+from utils.cdpo_preassessment import CASE_IDS
 
 
 MAX_NODES = 12
@@ -40,13 +43,17 @@ def validate_scenario(question: dict[str, Any]) -> list[str]:
     if root not in ids:
         errors.append("L'étape de départ n'existe pas.")
     edges: dict[str, list[str]] = {nid: [] for nid in ids}
+    # CDPO stores flat multiple-choice and sorting activities in the same graph.
+    # Their options have letter IDs and the player renders them in a scrolling list.
+    choice_limit = (len(ascii_uppercase) if question.get("case_id") in CASE_IDS
+                    and question.get("type") == "branching_scenario" and root in ("Choix", "S1") else 4)
     for node in nodes:
         nid = str(node.get("id") or "").strip()
         if not str(node.get("prompt") or "").strip():
             errors.append(f"Étape {nid} : situation/consigne manquante.")
         choices = node.get("choices")
-        if not isinstance(choices, list) or not (2 <= len(choices) <= 4):
-            errors.append(f"Étape {nid} : 2 à 4 décisions sont nécessaires.")
+        if not isinstance(choices, list) or not (2 <= len(choices) <= choice_limit):
+            errors.append(f"Étape {nid} : 2 à {choice_limit} décisions sont nécessaires.")
             continue
         choice_ids = [str(c.get("id") or "") if isinstance(c, dict) else "" for c in choices]
         if len(set(choice_ids)) != len(choice_ids) or any(not val for val in choice_ids):

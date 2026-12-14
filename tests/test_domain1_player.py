@@ -44,15 +44,21 @@ def picked(*values):
     return {"unknown": False, "values": list(values)}
 
 
-def test_only_the_published_domain_1_uses_this_player(questions):
+@pytest.fixture
+def domain_quiz(questions):
     items = []
     for i in range(40):
         item = deepcopy(questions[i % len(questions)])
         item.update(case_id=f"CDPO-D1-V3-{854 + i}", bank_question_id=854 + i)
         items.append(item)
-    quiz = {"quiz_title": "CDPO – Domaine 1 · Concepts, RGPD et conformité",
+    return {"quiz_title": "CDPO – Domaine 1 · Concepts, RGPD et conformité",
             "source_quiz_title": "CDPO - Entraînement Domaine 1 - V3",
             "training_scope": "CDPO", "questions": items}
+
+
+def test_only_the_published_domain_1_uses_this_player(domain_quiz):
+    quiz = domain_quiz
+    items = quiz["questions"]
     assert player.supports(quiz, 4)
     assert player.supports({**quiz, "questions": list(reversed(items))}, 4)
     assert not player.supports(quiz, 3)
@@ -68,6 +74,47 @@ def test_only_the_published_domain_1_uses_this_player(questions):
     assert not cdpo_preassessment.is_prepared_pilot(quiz)
     pre = {"questions": [{**items[0], "case_id": ident} for ident in cdpo_preassessment.CASE_IDS]}
     assert not player.supports(pre, 3)
+
+
+def test_invited_learner_starts_player_and_loses_it_when_quiz_closes(domain_quiz, monkeypatch, tmp_path, request):
+    from pathlib import Path
+    import streamlit as st
+    from streamlit.testing.v1 import AppTest
+    from utils import database, enrolment, learner_db, question_bank, session_db
+
+    monkeypatch.setenv("APP_DATABASE_MODE", "sqlite")
+    monkeypatch.setenv("SQLITE_DB_PATH", str(tmp_path / "learner.sqlite"))
+    for clear in (st.cache_resource.clear, database.init_quiz_history_db.cache_clear,
+                  learner_db.init_learner_db.cache_clear, question_bank.init_question_bank_db.cache_clear,
+                  session_db.init_session_db.cache_clear):
+        clear()
+        request.addfinalizer(clear)
+    for i in range(3):
+        database.save_quiz({"quiz_title": f"Autre quiz {i}", "questions": []})
+    assert database.save_quiz(domain_quiz) == 4
+    today = enrolment.today()
+    enrolment.cohort_settings("Essai", today, today, today, ["quiz:4"])
+    code = enrolment.invite("Stagiaire", "test-d1", "Essai")
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=45)
+    app.secrets = {}
+    app.run()
+    app.text_input(key="login_learner_email").input("test-d1")
+    app.text_input(key="login_learner_code").input(code)
+    next(b for b in app.button if b.label == "Entrer comme apprenant").click().run()
+    next(b for b in app.button if b.label == "Démarrer ce quiz").click().run()
+    assert not app.exception
+    component, = app.get("component_instance")
+    assert component.proto.component_name.endswith("domain_question_player")
+    args = json.loads(component.proto.json_args)
+    assert args["preview"] is False and args["attempt_id"] == app.session_state.active_attempt_id
+    assert args["questions"] == player.public_questions(domain_quiz["questions"])
+
+    # Keep another activity open to enforce the check for this exact quiz.
+    revision = enrolment.cohorts()[0]["revision"]
+    enrolment.cohort_settings("Essai", today, today, today, ["pre"], revision)
+    app.run()
+    assert not app.exception and not app.get("component_instance")
+    assert any(b.label == "Tester le pré-assessment CDPO" for b in app.button)
 
 
 def test_public_questions_exclude_scoring_and_preserve_author_material(questions):

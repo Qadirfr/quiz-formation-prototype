@@ -1,7 +1,8 @@
 """Synthetic Atelier feedback examples. The native score must be preserved."""
 import pytest
 
-from utils.atelier_feedback import feedback
+from utils.atelier_feedback import feedback, selected_lines
+from utils.atelier_sections import correction_sections, parse_sections
 from utils.domain_player import UNKNOWN, _decode
 from utils.interactive_scenarios import evaluate_scenario
 
@@ -72,3 +73,101 @@ def test_image_explains_the_selected_zone_and_identifies_expected_one():
     result = feedback({"hotspots": zones}, {"mode": "image", "needed": 1},
                       {"points": [{"x": 20, "y": 50}]}, grade(0))
     assert result["lines"] == ["Zone attendue · B · Centre", "A · Trop à gauche."]
+
+
+def test_structured_blocks_keep_order_paragraphs_and_inline_formatting():
+    explanation = (
+        "**Réponse attendue**\r\nB · Choisir **deux**.\r\n\r\n"
+        "**Pourquoi écarter les autres choix ?**\r\nA · Trop peu.\r\nC · Trop.\r\n"
+        "**Raisonnement**\r\nCalcul.\r\n\r\nDeuxième paragraphe.\r\n"
+        "**Références et portée**\r\nNotes.\r\n"
+        "**Domaine d’évaluation**\r\nCompter.\r\n"
+        "**À retenir pour l’examen**\r\nVérifier.\r\n"
+        "**Point de vigilance du DPO**\r\nLire <b>avant</b>."
+    )
+    q = dict(explanation=explanation, remediation="Recommencer.")
+    blocks = correction_sections(q)
+    assert [b["kind"] for b in blocks] == ["keyed", "pitfall"] + ["detail"] * 5 + ["practice"]
+    assert blocks[0]["body"] == "B · Choisir **deux**."
+    assert blocks[1]["body"] == "A · Trop peu.\nC · Trop."
+    assert blocks[2]["body"] == "Calcul.\n\nDeuxième paragraphe."
+    assert blocks[-2]["body"] == "Lire <b>avant</b>."
+    assert blocks[-1] == {"title": "Pour progresser", "body": "Recommencer.", "kind": "practice"}
+    q["explanation"] += "\n\n**Pour progresser**\nRecommencer."
+    assert correction_sections(q) == blocks
+
+
+@pytest.mark.parametrize("legacy", [
+    None, "Du **texte**.", "**Réponse attendue**\nA",
+    "**Réponse attendue**\nA\n**Autre**\n",
+    "Introduction.\n**Réponse attendue**\nA\n**Règle**\nB",
+    "**Premier point**\nA\n**Second point**\nB",
+])
+def test_plain_and_incomplete_edits_keep_legacy_rendering(legacy):
+    assert not parse_sections(legacy)
+    q = dict(training_mode="single", options=["Un", "Deux"], correct_answer="B",
+             explanation=legacy, remediation="Relire.")
+    result = feedback(q, {"mode": "single"}, "A", grade(0))
+    assert "sections" not in result and result["explanation"] == (legacy or "")
+    assert result["lines"][0] == "Réponse attendue · B" and result["remediation"] == "Relire."
+
+
+def test_structured_solution_is_private_until_each_response_is_locked():
+    from utils.atelier_ui import process, public_deck
+    items = [dict(training_mode="single", question="Quelle couleur ?", type="single_choice",
+                  options=["Vert", UNKNOWN, "Rouge"], correct_answer="C", case_id=f"synthetic-{i}",
+                  explanation=f"**Réponse attendue**\nB · Rouge\n**Raisonnement**\nSecret {i}",
+                  remediation="Revoir le cours.") for i in (1, 2)]
+    shown = public_deck(items, preview=False)
+    state = {"marks": {}}
+    assert "Secret" not in str(shown) and "Revoir le cours" not in str(shown)
+    for i, skip in enumerate((False, True)):
+        event = dict(action="mark", index=i, version="v1", attempt_id=7, request=f"req{i}",
+                     answer={"unknown": skip, "values": [] if skip else [1]})
+        process(event, state, items, shown, lambda _, value: grade(int(value == "C")),
+                version="v1", attempt_id=7)
+        mark = state["marks"][str(i)]
+        assert mark["selected"] == (["Je ne sais pas encore."] if skip else ["B · Rouge"])
+        assert mark["heading"] == ("À découvrir" if skip else "Bonne réponse")
+        assert mark["sections"] == correction_sections(items[i])
+        assert not {"lines", "explanation", "remediation"}.intersection(mark)
+        if i == 0:
+            assert "Secret 2" not in str(state) and str(state).count("Secret 1") == 1
+
+
+@pytest.mark.parametrize(("mode", "lines"), [
+    ("multiple", ["B · Non", "A · Oui"]),
+    ("sort", ["Alpha → Non", "Suite → Oui"]),
+    ("scenario", ["✗ Non", "✓ Oui"]),
+])
+def test_structured_choice_history_uses_the_actual_path_and_visible_letters(mode, lines):
+    def node(name, yes="END", no="END"):
+        return dict(id=name, prompt=name, choices=[
+            dict(id=k, label=label, next=link, consequence="Suite", score=score)
+            for k, label, link, score in (("x", "Oui", yes, 1), ("y", "Non", no, 0))
+        ])
+
+    q = dict(training_mode=mode, scenario_start="Alpha",
+             scenario_nodes=[node("Alpha", "Autre", "Suite"), node("Autre"), node("Suite")],
+             explanation="**Réponses attendues**\nVoir le modèle.\n**Confusion à éviter**\nNe pas inverser.")
+    q["scenario_nodes"][-1]["choices"].reverse()
+    answer = {"path": [{"node_id": "Alpha", "choice_id": "y"}, {"node_id": "Suite", "choice_id": "x"}]}
+    mark = feedback(q, {"mode": mode}, answer, evaluate_scenario(q, answer))
+    assert mark["selected"] == lines
+    assert mark["score"] == .5 and mark["heading"] == "Partiellement correct · 1 / 2"
+    assert selected_lines(q, {"path": [{"node_id": "Autre", "choice_id": "x"}]}) == []
+
+
+def test_native_response_lines_keep_card_pairs_order_steps_and_hidden_abstentions():
+    assert selected_lines(dict(type="true_false", options=["Vrai", UNKNOWN, "Faux"]), "B") == [UNKNOWN + "."]
+    assert selected_lines(dict(training_mode="match", pairs=[{"left": "B"}, {"left": "A"}]),
+                          {"A": "Un", "B": "Deux"}) == ["B → Deux", "A → Un"]
+    assert selected_lines(dict(training_mode="fill"), {"2": "fin", "1": "début"}) == ["1. début", "2. fin"]
+    assert selected_lines(dict(training_mode="order", ordering_items=[{"text": "Y"}, {"text": "X"}]),
+                          ["B", "A"]) == ["1. X", "2. Y"]
+    zones = [dict(label="Gauche", x_pct=20, y_pct=50, radius_pct=6)]
+    assert selected_lines(dict(training_mode="image", hotspots=zones),
+                          {"points": [{"x": 20, "y": 50}]}) == ["A · Gauche"]
+    assert selected_lines({"training_mode": "multiple"}, UNKNOWN) == [UNKNOWN + "."]
+    assert selected_lines({"training_mode": "match"}, {"old": True}) == []
+    assert selected_lines(None, None) == [] and correction_sections(None) == []

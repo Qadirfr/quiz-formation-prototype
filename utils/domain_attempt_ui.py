@@ -151,3 +151,43 @@ def render_answer_summary(question, record):
             st.markdown(f"**{title}**")
             for line in lines:
                 st.text(line)
+
+
+def render_structured_correction(question, record):
+    """Reuse the submitted workshop snapshot; never query or regrade the current quiz."""
+    if not question.get("training_mode"):
+        return False
+
+    from html import escape
+    from utils.atelier_feedback import selected_lines
+    from utils.atelier_sections import correction_sections
+
+    blocks = correction_sections(question)
+    if not blocks or not domain_player.workshop_mode(question):
+        return False
+    answer = _read_answer(record.get("user_answer_json"))
+    try:
+        selected = selected_lines(question, answer)
+    except (TypeError, ValueError, IndexError, KeyError, AttributeError):
+        return False
+    if not selected:
+        return False
+    colors = {"keyed": "#087766", "pitfall": "#ae600e", "practice": "#3366a3"}
+    parts = []
+    for block in [{"title": "Ta réponse", "body": "\n".join(selected), "kind": "selected"}, *blocks]:
+        color = colors.get(block["kind"], "#486174")
+        # No untrusted HTML, images or links from edited/imported corrections.
+        parts.append(
+            f'<section style="border-left:3px solid {color};padding:0 12px;margin:12px 0;overflow-wrap:anywhere;">'
+            f'<strong style="color:{color}">{escape(block["title"])}</strong>'
+            f'<div style="white-space:pre-line">{escape(block["body"])}</div></section>'
+        )
+    st.html("".join(parts))
+    if question["type"] == "image_hotspots":
+        from utils.visual_hotspots import render_visual_correction
+        render_visual_correction(question, answer if isinstance(answer, dict) else {})
+    if question.get("learning_objective"):
+        st.text("Objectif pédagogique : " + str(question["learning_objective"]))
+    if question.get("cognitive_level"):
+        st.text("Compétence cognitive : " + str(question["cognitive_level"]))
+    return True

@@ -551,3 +551,28 @@ def test_legacy_domain_snapshot_on_abstention_explains_a_valid_model_path(questi
     assert saved == before
     broken = dict(saved, scenario_start="missing")
     assert _scenario_summary(broken, player.UNKNOWN) == ([player.UNKNOWN], [])
+
+
+def test_saved_workshop_feedback_uses_only_the_snapshot_and_escapes_text(atelier_quiz, monkeypatch):
+    from unittest.mock import Mock
+    from utils import domain_attempt_ui as report
+
+    ui = Mock()
+    monkeypatch.setattr(report, "st", ui)
+    q = deepcopy(atelier_quiz["questions"][2])
+    record = {"user_answer_json": json.dumps("C")}
+    assert not report.render_structured_correction(q, record)
+    ui.html.assert_not_called()
+    q.update(explanation="**Réponse attendue**\nSigner\n\n**Justification**\nUne raison <script>test</script>",
+             remediation="Relire le cas.")
+    snapshot = deepcopy(q)
+    assert report.render_structured_correction(q, record)
+    assert q == snapshot
+    ui.html.assert_called_once()
+    html = ui.html.call_args.args[0]
+    assert html.count("Ta réponse") == html.count("Réponse attendue") == html.count("Relire le cas.") == 1
+    assert "Signer" in html.split("Réponse attendue")[0]
+    assert "&lt;script&gt;" in html and "<script>" not in html
+    assert report.render_structured_correction(q, {"user_answer_json": "A"})
+    assert "Je ne sais pas" in ui.html.call_args.args[0]
+    assert not report.render_structured_correction(dict(q, training_mode=None), record)

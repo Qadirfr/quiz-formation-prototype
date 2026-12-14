@@ -2291,7 +2291,11 @@ def render_attempt_report(attempt: Dict[str, Any], details: List[Dict[str, Any]]
                 if snapshot.get("source_excerpt"):
                     st.caption(snapshot["source_excerpt"])
             elif snapshot.get("domain_player") or domain_player.workshop_mode(snapshot):
-                from utils.domain_attempt_ui import render_answer_summary
+                from utils.domain_attempt_ui import render_answer_summary, render_structured_correction
+                if render_structured_correction(snapshot, answer):
+                    # The complete saved correction already includes the key,
+                    # skill and revision advice. Never append generic feedback.
+                    continue
                 render_answer_summary(snapshot, answer)
             else:
                 st.caption(f"Réponse apprenant : {answer['user_answer_json']}")

@@ -7,8 +7,69 @@ import re
 from string import ascii_uppercase
 
 from utils import domain_player
+from utils.atelier_sections import correction_sections
 from utils.interactive_scenarios import replay_path
 from utils.visual_hotspots import hit_zone
+
+
+def selected_lines(question, answer):
+    """Describe a decoded response using its snapshot, without recomputing the grade.
+
+    Return [] for an unreadable historical snapshot so reports can use their
+    legacy renderer instead of treating corrupted data as a wrong answer.
+    """
+    if not isinstance(question, dict):
+        return []
+    if answer is None or (isinstance(answer, str) and domain_player._unknown_option(answer)):
+        return [domain_player.UNKNOWN + "."]
+    try:
+        mode = question.get("training_mode") or domain_player.MODES.get(question.get("type"))
+        if mode in ("single", "true_false"):
+            visible = domain_player._choices(question)
+            for letter, (stored, text) in zip(ascii_uppercase, visible):
+                if answer == stored:
+                    return [f"{letter} · {text}"]
+            for stored, text in zip(ascii_uppercase, question["options"]):
+                if stored == answer and domain_player._unknown_option(text):
+                    return [domain_player.UNKNOWN + "."]
+            for letter, (_, text) in zip(ascii_uppercase, visible):
+                if answer == text:
+                    return [f"{letter} · {text}"]
+        elif mode in ("multiple", "sort", "scenario"):
+            path = replay_path(question, answer["path"])
+            if not path["complete"]:
+                return []
+            history = path["history"]
+            if mode == "multiple":
+                # Successive branches can reorder the remaining choices; use the first screen.
+                choices = question["scenario_nodes"][0]["choices"]
+                labels = {c["id"]: f"{letter} · {c['label']}"
+                          for letter, c in zip(ascii_uppercase, choices)}
+                return [labels[step["choice"]["id"]] for step in history]
+            if mode == "sort":
+                return [f"{step['node']['prompt']} → {step['choice']['label']}" for step in history]
+            return [("✓ " if float(step["choice"]["score"]) == 1 else "✗ ") + step["choice"]["label"]
+                    for step in history]
+        elif mode == "match":
+            return [f"{p['left']} → {answer[p['left']]}" for p in question["pairs"]]
+        elif mode == "fill" and isinstance(answer, dict):
+            return [f"{i}. {answer[str(i)]}" for i in range(1, len(answer) + 1)]
+        elif mode == "order" and isinstance(answer, list):
+            items = question.get("ordering_items") or question["items"]
+            texts = {str(item.get("label") or letter).upper(): item["text"]
+                     for letter, item in zip(ascii_uppercase, items)}
+            return [f"{i}. {texts[label]}" for i, label in enumerate(answer, 1)]
+        elif mode == "image":
+            zones = question["hotspots"]
+            lines = []
+            for point in answer["points"]:
+                zone = hit_zone(point, zones)
+                lines.append(f"{ascii_uppercase[zones.index(zone)]} · {zone['label']}" if zone
+                             else "En dehors des zones proposées.")
+            return lines
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError):
+        return []
+    return []
 
 
 def _options(q):
@@ -96,14 +157,8 @@ def _image(q, answer):
     return lines
 
 
-def feedback(question, shown, answer, evaluation):
-    """Return one correction; never expose another case or a scoring graph."""
+def _legacy_lines(question, shown, answer, evaluation, skipped):
     mode = shown["mode"]
-    score = float(evaluation["score"])
-    ok = bool(evaluation["is_correct"])
-    skipped = answer == domain_player.UNKNOWN or (
-        mode in ("single", "true_false") and answer not in {label for label, _ in domain_player._choices(question)}
-    )
     if mode in ("single", "multiple", "true_false"):
         lines, total = _options(question)
     elif mode in ("scenario", "sort"):
@@ -114,6 +169,30 @@ def feedback(question, shown, answer, evaluation):
         rows = _rows(question, shown, answer, evaluation["correct_answer"])
         lines = [line if skipped else ("✓ " if good else "✗ ") + line for line, good in rows]
         total = len(rows)
+    return lines, total
+
+
+def feedback(question, shown, answer, evaluation):
+    """Return one correction; never expose another case or a scoring graph."""
+    mode = shown["mode"]
+    score = float(evaluation["score"])
+    ok = bool(evaluation["is_correct"])
+    skipped = answer == domain_player.UNKNOWN or (
+        mode in ("single", "true_false") and answer not in {label for label, _ in domain_player._choices(question)}
+    )
+    sections = correction_sections(question)
+    selected = selected_lines(question, answer) if sections else []
+    if selected:
+        # Validated native responses have one line per selection, slot or decision.
+        # The authored sections replace, not duplicate, the legacy generated key.
+        total = len(selected)
+        details = {"sections": sections, "selected": selected}
+    else:
+        lines, total = _legacy_lines(question, shown, answer, evaluation, skipped)
+        details = {
+            "lines": lines, "explanation": str(question.get("explanation") or ""),
+            "remediation": str(question.get("remediation") or ""),
+        }
     if skipped:
         heading = "À découvrir"
     elif ok:
@@ -123,8 +202,6 @@ def feedback(question, shown, answer, evaluation):
     else:
         heading = "À revoir"
     return {
-        "ok": ok, "score": score, "heading": heading, "lines": lines,
-        "explanation": str(question.get("explanation") or ""),
-        "remediation": str(question.get("remediation") or ""),
-        "objective": str(question.get("learning_objective") or ""),
+        "ok": ok, "score": score, "heading": heading,
+        "objective": str(question.get("learning_objective") or ""), **details,
     }

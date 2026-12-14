@@ -329,6 +329,18 @@ function correction(q, mark) {
   box.id = "answer";
   box.tabIndex = -1;
   box.append(el("h2", "", mark.heading));
+  if (mark.sections?.length) {
+    box.append(el("b", "", "Ta réponse"));
+    for (const line of mark.selected) box.append(rich(el("p"), line));
+    for (const {title, body, kind} of mark.sections) {
+      const part = el("section", "teach " + kind);
+      part.append(el("h3", "", title));
+      for (const line of body.split(/\n+/)) part.append(rich(el("p"), line));
+      box.append(part);
+    }
+    paper.append(box);
+    return;
+  }
   const options = ["single", "multiple", "true_false"].includes(q.mode);
   const items = el(options ? "ul" : "ol");
   for (const [i, line] of mark.lines.entries()) {
@@ -388,6 +400,9 @@ function showCase() {
   }
   const actions = el("div", "actions");
   actions.append(button("Précédente", () => go("case", index - 1), "flat", index === 0));
+  if (args.preview && args.full_preview) {
+    actions.append(button("Modifier cette question", () => submit("edit_question", {index}), "flat"));
+  }
   if (mark) {
     let next = questions.findIndex((_, i) => i > index && !marks[i]);
     if (next < 0) next = questions.findIndex((_, i) => !marks[i]);

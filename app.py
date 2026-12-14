@@ -2290,7 +2290,7 @@ def render_attempt_report(attempt: Dict[str, Any], details: List[Dict[str, Any]]
                         st.text(line)
                 if snapshot.get("source_excerpt"):
                     st.caption(snapshot["source_excerpt"])
-            elif snapshot.get("domain_player"):
+            elif snapshot.get("domain_player") or domain_player.workshop_mode(snapshot):
                 from utils.domain_attempt_ui import render_answer_summary
                 render_answer_summary(snapshot, answer)
             else:
@@ -6972,21 +6972,21 @@ def learner_app(account=None) -> None:
             logout()
 
     activity = st.session_state.get("attempt_activity")
-    player_quiz_id = domain_player.PLAYER_ACTIVITIES.get(activity)
     if (
         learner_page == "Passer un quiz / s’entraîner"
         and account
-        and player_quiz_id is not None
+        and isinstance(activity, str) and activity.startswith("quiz:")
         and activity in account["activities"]
         and st.session_state.active_attempt_id
     ):
         active = st.session_state.active_quiz_for_test
-        if domain_player.supports(active, player_quiz_id):
+        reader = domain_player.reader(active)
+        if reader in ("atelier", "classic"):
             from utils.domain_attempt_ui import run_attempt
             run_attempt(active, st.session_state.active_attempt_id, learner, evaluate_answer,
                         recommendation_from_percentage, render_attempt_report)
             return
-        if player_quiz_id == domain_player.ATELIER_ID:
+        if reader == "invalid":
             st.warning("Cette version de l’atelier ne peut pas être affichée. Préviens ton formateur.")
             return
 
@@ -7374,8 +7374,7 @@ def learner_app(account=None) -> None:
                     loaded_quiz = load_quiz(selected["id"])
                     if loaded_quiz is None:
                         st.error("Quiz introuvable.")
-                    elif (selected["id"] == domain_player.ATELIER_ID
-                          and not domain_player.supports(loaded_quiz, selected["id"])):
+                    elif (reader := domain_player.reader(loaded_quiz)) == "invalid":
                         st.warning("L’atelier est en cours de vérification. Préviens ton formateur.")
                     elif ("pre" in account["activities"] and cdpo.is_prepared_pilot(loaded_quiz)):
                         st.session_state.cdpo_pilot_attempt = start_or_resume_learner_attempt(learner["id"], cdpo.TITLE)
@@ -7390,7 +7389,7 @@ def learner_app(account=None) -> None:
                         st.session_state.active_attempt_id = attempt_id
                         st.session_state.active_quiz_for_test = loaded_quiz
                         st.session_state.last_completed_attempt_id = None
-                        if domain_player.supports(loaded_quiz, selected["id"]):
+                        if reader in ("atelier", "classic"):
                             st.rerun()
                         st.success("Quiz démarré. Réponds aux questions ci-dessous.")
 

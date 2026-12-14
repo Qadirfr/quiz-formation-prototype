@@ -102,9 +102,9 @@ def feedback(question, shown, answer, evaluation):
     score = float(evaluation["score"])
     ok = bool(evaluation["is_correct"])
     skipped = answer == domain_player.UNKNOWN or (
-        mode == "single" and answer not in {label for label, _ in domain_player._choices(question)}
+        mode in ("single", "true_false") and answer not in {label for label, _ in domain_player._choices(question)}
     )
-    if mode in ("single", "multiple"):
+    if mode in ("single", "multiple", "true_false"):
         lines, total = _options(question)
     elif mode in ("scenario", "sort"):
         lines, total = _step_lines(question, answer)

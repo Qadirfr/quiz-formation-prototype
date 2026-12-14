@@ -1,19 +1,13 @@
 "use strict";
 
 // No answer keys are bundled here. Marks arrive from the server only after validation.
-const topics = [
-  "Délimiter le traitement et les données utiles",
-  "Choisir et justifier une base légale",
-  "Contrôler les usages et les preuves",
-  "Répondre aux personnes et vérifier les décisions",
-];
 const labels = {
-  single: "Choix unique", multiple: "Sélection multiple", fill: "Texte à compléter",
+  single: "Choix unique", true_false: "Vrai ou faux", multiple: "Sélection multiple", fill: "Texte à compléter",
   match: "Appariement", order: "Remise en ordre", scenario: "Scénario à embranchements",
   sort: "Tri de cartes", image: "Image cliquable",
 };
 const legacy = {
-  single_choice: labels.single, fill_blank: labels.fill, true_false: "Vrai ou faux",
+  single_choice: labels.single, fill_blank: labels.fill, true_false: labels.true_false,
   ordering: labels.order, matching: labels.match, image_hotspots: labels.image,
   branching_scenario: labels.scenario,
 };
@@ -93,12 +87,11 @@ function menu() {
   progress.max = questions.length;
   progress.value = n;
   section.append(title, progress);
-  topics.forEach((topic, j) => {
+  args.layout.chapters.forEach(({title: topic, start, end}, j) => {
     const title = el("p");
-    title.append(el("b", "", "0" + (j + 1)), " · " + topic);
+    title.append(el("b", "", String(j + 1).padStart(2, "0")), " · " + topic);
     const grid = el("div", "grid");
-    questions.slice(j * 10, j * 10 + 10).forEach((_, k) => {
-      const i = j * 10 + k;
+    for (let i = start; i < end; i++) {
       const mark = marks[i];
       const cls = mark ? (mark.ok ? "pass" : "miss") : drafts[i].length ? "on" : "";
       const b = button(i + 1, () => go("case", i), cls);
@@ -109,7 +102,7 @@ function menu() {
       b.dataset.case = i + 1;
       b.title = "Cas " + (i + 1) + (mark ? (mark.ok ? " · Réussi" : " · À revoir") : "");
       grid.append(b);
-    });
+    }
     if (grid.childElementCount) section.append(title, grid);
   });
   const report = button("Voir mon bilan", () => go("report"));
@@ -144,25 +137,67 @@ function letter(i) {
 }
 
 function choices(q, values, hint) {
-  const many = q.mode === "multiple";
-  hint.textContent = many ? "Sélectionne deux propositions · " + values.length + " / " + q.needed : "Choisis une réponse.";
+  hint.textContent = "Choisis une réponse.";
   q.options.forEach((text, i) => {
     const selected = values.includes(i), key = "choice-" + i;
-    const b = option(text, selected ? "✓" : letter(i), selected, key, () => {
-      if (!many) change([i], key);
-      else if (selected) change(values.filter(v => v !== i), key);
-      else if (values.length < q.needed) change([...values, i], key);
-      else hint.textContent = "Deux réponses sont déjà sélectionnées. Décoche une proposition pour en changer.";
-    });
+    const b = option(text, selected ? "✓" : letter(i), selected, key, () => change([i], key));
     b.dataset.choice = i;
   });
-  return values.length === (many ? q.needed : 1);
+  return values.length === 1;
+}
+
+function multiple(q, values, hint) {
+  // Native controls keep keyboard focus and the live counter in place while editing.
+  const group = el("div", "multiple");
+  group.setAttribute("role", "group");
+  group.setAttribute("aria-labelledby", "hint");
+  const boxes = [];
+  const locked = Boolean(marks[index] || pending);
+
+  function sync() {
+    const full = values.length === q.needed;
+    hint.textContent = "Sélectionne " + q.needed + (q.needed === 1 ? " proposition" : " propositions")
+      + " · " + values.length + " / " + q.needed
+      + (full && !locked ? " · Décoche une réponse pour la remplacer." : "");
+    boxes.forEach((box, i) => {
+      box.checked = values.includes(i);
+      box.disabled = locked || (full && !box.checked);
+      box.parentElement.classList.toggle("on", box.checked);
+    });
+    return full;
+  }
+
+  q.options.forEach((text, i) => {
+    const label = el("label", "opt");
+    const box = el("input");
+    box.type = "checkbox";
+    box.dataset.choice = i;
+    box.dataset.pick = "choice-" + i;
+    box.setAttribute("aria-describedby", "hint");
+    box.onchange = () => {
+      if (locked || pending || marks[index]) return;
+      const at = values.indexOf(i);
+      if (box.checked && at < 0 && values.length < q.needed) values.push(i);
+      else if (!box.checked && at >= 0) values.splice(at, 1);
+      paper.querySelector(".actions .main").disabled = !sync();
+      side.querySelector('[aria-current="step"]').classList.toggle("on", values.length > 0);
+    };
+    boxes.push(box);
+    label.append(box, el("span", "", letter(i)), rich(el("span", "wording"), text));
+    group.append(label);
+  });
+  paper.append(group);
+  return sync();
 }
 
 function sortCards(q, values) {
   q.rows.forEach((text, row) => {
-    const card = rich(el("div", "row"), text);
+    const card = el("div", "row");
+    const caption = rich(el("div"), text);
+    caption.id = "sort-label-" + row;
     const buttons = el("div");
+    buttons.setAttribute("role", "group");
+    buttons.setAttribute("aria-labelledby", caption.id);
     q.options.forEach((label, i) => {
       const selected = values[row] === i, key = "sort-" + row + "-" + i;
       const b = button(label, () => {
@@ -173,7 +208,7 @@ function sortCards(q, values) {
       b.dataset.pick = key;
       buttons.append(b);
     });
-    card.append(buttons);
+    card.append(caption, buttons);
     paper.append(card);
   });
   return q.rows.every((_, i) => Number.isInteger(values[i]));
@@ -294,7 +329,7 @@ function correction(q, mark) {
   box.id = "answer";
   box.tabIndex = -1;
   box.append(el("h2", "", mark.heading));
-  const options = ["single", "multiple"].includes(q.mode);
+  const options = ["single", "multiple", "true_false"].includes(q.mode);
   const items = el(options ? "ul" : "ol");
   for (const [i, line] of mark.lines.entries()) {
     if (options && i === 0) box.append(rich(el("b"), line));
@@ -336,8 +371,12 @@ function showCase() {
   paper.append(hint);
   let ready = false;
   switch (q.mode) {
-    case "single": case "multiple": ready = choices(q, values, hint); break;
-    case "sort": ready = sortCards(q, values); break;
+    case "single": case "true_false": ready = choices(q, values, hint); break;
+    case "multiple": ready = multiple(q, values, hint); break;
+    case "sort":
+      hint.textContent = "Choisis une catégorie pour chaque carte. Une catégorie peut servir plusieurs fois.";
+      ready = sortCards(q, values);
+      break;
     case "fill": case "match": ready = dropdowns(q, values, title, hint); break;
     case "order": ready = orderSteps(q, values, hint); break;
     case "image": ready = imageChoice(q, values, hint); break;
@@ -360,10 +399,14 @@ function showCase() {
         () => submit("mark", {index, answer: {unknown: false, values}}), "main", !ready));
   }
   paper.append(actions);
-  if (args.preview) {
+  if (args.preview && (q.source_id || q.id || q.objective)) {
     const details = el("details", "small");
-    const info = el("p", "", "Source " + q.source_id + " · " + (legacy[q.source_type] || q.source_type || labels[q.mode]));
-    info.append(el("br"), "Variante " + q.id + " · " + labels[q.mode]);
+    const info = el("p");
+    if (q.source_id) info.append("Source " + q.source_id + " · " + (legacy[q.source_type] || q.source_type || labels[q.mode]));
+    if (q.id) {
+      if (q.source_id) info.append(el("br"));
+      info.append("Variante " + q.id + " · " + labels[q.mode]);
+    }
     details.append(el("summary", "", "Repères formateur"), info, rich(el("p"), q.objective));
     paper.append(details);
   }
@@ -373,7 +416,7 @@ function showReport() {
   const n = count(), left = questions.length - n;
   const successes = questions.filter((_, i) => marks[i]?.ok).length;
   const misses = questions.map((_, i) => i).filter(i => marks[i] && !marks[i].ok);
-  paper.append(el("span", "tag", "Domaine 1 · Synthèse"), el("h1", "", "Ton bilan d’entraînement"),
+  paper.append(el("span", "tag", args.layout.domain + " · Synthèse"), el("h1", "", "Ton bilan d’entraînement"),
     el("div", "number", successes + " / " + n),
     el("p", "", "Cas entièrement réussis sur les cas validés. " +
       (left === 1 ? "1 reste à traiter." : left + " restent à traiter.")));
@@ -382,8 +425,8 @@ function showReport() {
     const points = scores.reduce((sum, score) => sum + score, 0).toLocaleString("fr-FR", {maximumFractionDigits: 2});
     paper.append(el("p", "small", "Score avec les points partiels : " + points + " / " + n + "."));
   }
-  topics.forEach((topic, j) => {
-    const done = questions.slice(j * 10, j * 10 + 10).map((_, i) => marks[j * 10 + i]).filter(Boolean);
+  args.layout.chapters.forEach(({title: topic, start, end}) => {
+    const done = questions.slice(start, end).map((_, i) => marks[start + i]).filter(Boolean);
     const row = el("div", "row");
     row.append(el("b", "", topic), el("br"), done.filter(m => m.ok).length + " réussis sur " + done.length + " traités");
     paper.append(row);
@@ -418,9 +461,9 @@ function showReport() {
 }
 
 function showFormats() {
-  paper.append(el("span", "tag", args.preview ? "Repères formateur" : "Domaine 1"),
-    el("h1", "", "Explorer les huit formats"), el("p", "", "Chaque bouton ouvre un cas. Le numéro identifie sa place dans l’atelier."));
-  if (args.preview) {
+  paper.append(el("span", "tag", args.preview ? "Repères formateur" : args.layout.domain),
+    el("h1", "", "Explorer les formats"), el("p", "", "Chaque bouton ouvre un cas. Le numéro identifie sa place dans l’atelier."));
+  if (args.preview && questions.every(q => legacy[q.source_type])) {
     const changed = questions.filter(q => legacy[q.source_type] !== labels[q.mode]).length;
     const context = el("div", "context");
     context.append(el("b", "", changed + " modalités adaptées sur " + questions.length + "."),
@@ -437,7 +480,7 @@ function showFormats() {
       const q = questions[i];
       const b = button("", () => go("case", i), "opt");
       const wording = rich(el("div", "wording"), q.objective || q.prompt);
-      if (args.preview) {
+      if (args.preview && q.source_id) {
         const source = "Source " + q.source_id + " · " + (legacy[q.source_type] || q.source_type || label);
         wording.append(el("br"), el("small", "", source + (q.difficulty ? " · " + q.difficulty : "")));
       }
@@ -528,6 +571,8 @@ window.addEventListener("message", event => {
   responseKey = reply;
   args = next;
   questions = next.questions;
+  document.getElementById("workshop-title").textContent = next.layout.heading;
+  document.title = next.layout.heading;
   marks = next.marks || {};
   error = next.error || "";
   if (fresh || (action === "reset" && !error)) {

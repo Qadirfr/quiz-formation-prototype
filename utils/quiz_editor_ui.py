@@ -3,6 +3,7 @@
 import base64
 from io import BytesIO
 import re
+from time import monotonic
 
 import streamlit as st
 from PIL import Image, ImageOps
@@ -24,6 +25,7 @@ from utils.visual_hotspots import MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS
 
 _BLANK = re.compile(r"\[\s*(?:\.\.\.|…+)\s*\]")
 _STATE = "question_presentation_editor"
+_PREVIEW = "domain_saved_preview"
 
 
 def _uploaded_illustration(upload):
@@ -99,32 +101,45 @@ def _structured_key_controls(question, form_key):
 
 
 def _trainer_preview(quiz_id, evaluator):
-    """This control reads the saved quiz only when a trainer opens the rehearsal."""
-    if quiz_id not in domain_player.PLAYER_IDS:
-        return
-
-    if quiz_id == domain_player.ATELIER_ID:
-        st.caption("Atelier interactif · Correction après chaque cas")
+    """Cache only the button metadata; reopen from the saved copy on each test."""
     flag = "domain_full_preview_quiz"
-    if st.session_state.get(flag) != quiz_id:
-        st.button("Tester les 40 questions", key="domain_full_preview_open",
+    active = st.session_state.get(flag) == quiz_id
+    info = st.session_state.get(_PREVIEW)
+    # Streamlit reruns every trainer tab on each interaction. Do not fetch a
+    # large saved quiz on every keystroke just to decide whether to show a button.
+    if (not info or info["quiz_id"] != quiz_id or (active and "quiz" not in info)
+            or (not active and monotonic() - info["at"] > 30)):
+        saved = database.load_quiz(quiz_id) or {}
+        info = dict(quiz_id=quiz_id, mode=domain_player.reader(saved),
+                    count=len(saved.get("questions") or []), at=monotonic())
+        if active:
+            info["quiz"] = saved
+        st.session_state[_PREVIEW] = info
+    if not active:
+        info.pop("quiz", None)
+    if info["mode"] == "invalid":
+        st.warning("L’aperçu interactif est indisponible. Vérifie les modalités et la structure des questions.")
+        return
+    if info["mode"] not in ("atelier", "classic"):
+        return
+    if info["mode"] == "atelier":
+        st.caption("Atelier interactif · Correction après chaque cas")
+    if not active:
+        label = f"Tester les {info['count']} questions" if info["count"] > 1 else "Tester la question"
+        st.button(label, key="domain_full_preview_open",
                   on_click=st.session_state.update, args=({flag: quiz_id},))
         return
     st.button("Revenir à l’éditeur", key="domain_full_preview_close",
               on_click=st.session_state.update, args=({flag: None},))
-    quiz = database.load_quiz(quiz_id)
-    if domain_player.supports(quiz, quiz_id):
-        st.caption("Aperçu formateur du quiz enregistré. Tu peux parcourir les 40 questions sans créer de tentative.")
-        if quiz_id == domain_player.ATELIER_ID:
-            from utils import atelier_ui
-            closed = atelier_ui.render(quiz, evaluator)
-        else:
-            closed = domain_player.render_trainer_preview(quiz)
-        if closed:
-            st.session_state[flag] = None
-            st.rerun()
+    st.caption("Aperçu formateur du quiz enregistré. Aucune tentative ne sera créée.")
+    if info["mode"] == "atelier":
+        from utils import atelier_ui
+        closed = atelier_ui.render(info["quiz"], evaluator)
     else:
-        st.warning("L’aperçu interactif est indisponible. Vérifie la structure des 40 cas.")
+        closed = domain_player.render_trainer_preview(info["quiz"])
+    if closed:
+        st.session_state[flag] = None
+        st.rerun()
 
 
 def render_editor(quiz_id, render_generic, *, evaluator=None):
@@ -162,7 +177,14 @@ def render_editor(quiz_id, render_generic, *, evaluator=None):
     if page.pop("saved", False):
         st.success("Modification enregistrée pour les prochaines tentatives.")
 
-    with st.form(form_key):
+    mode = domain_player.reader(quiz)
+    flat = (not is_pilot and question.get("training_mode") in ("multiple", "sort"))
+    if flat and mode == "invalid":
+        st.error("La structure de l’atelier ne permet pas de modifier ce corrigé en toute sécurité.")
+        return
+    flat = flat and mode == "atelier"
+    # Outside st.form, the checkbox count and renamed categories update live.
+    with st.container(border=True) if flat else st.form(form_key):
         prompt = st.text_area("Énoncé", value=question.get("question") or "",
                               height=160, key=form_key + "_prompt")
         display = render_display_controls(question, form_key + "_display") if is_pilot else None
@@ -172,26 +194,34 @@ def render_editor(quiz_id, render_generic, *, evaluator=None):
         response_edits = {}
         answer_indices = None
         feedback_edits = None
-        if labels:
+        if flat:
+            from utils.atelier_editor import render_flat_controls
+            response_edits, answer_indices = render_flat_controls(question, form_key)
+        elif labels:
             st.markdown("**Choix de réponse**")
-            for position, label in enumerate(labels):
-                letter = chr(ord("A") + position)
-                edited_labels.append(st.text_area(
-                    f"Choix {letter}", value=label, height=80,
+            # Keep original storage positions and feedback keys. The reader
+            # presents abstention separately from the lettered propositions.
+            positions = (domain_player.visible_choice_positions(question)
+                         if mode in ("atelier", "classic") else list(range(len(labels))))
+            edited_labels = list(labels)
+            for visible, position in enumerate(positions):
+                edited_labels[position] = st.text_area(
+                    f"Choix {chr(65 + visible)}", value=labels[position], height=80,
                     key=f"{form_key}_choice_{position}",
-                ))
+                )
             correct = choice_mark(question, pilot=is_pilot)
             selected = st.radio(
-                "Bonne réponse", range(len(labels)), index=correct[0] if correct else None,
-                format_func=lambda i: f"{chr(65 + i)} · {labels[i]}",
+                "Bonne réponse", range(len(positions)),
+                index=positions.index(correct[0]) if correct and correct[0] in positions else None,
+                format_func=lambda i: f"{chr(65 + i)} · {labels[positions[i]]}",
                 key=form_key + "_single_mark",
             )
-            if selected is not None and [selected] != correct:
-                answer_indices = [selected]
+            if selected is not None and [positions[selected]] != correct:
+                answer_indices = [positions[selected]]
             if is_pilot:
                 st.caption("Le bouton « Je ne sais pas encore » est commun aux questions du pré-assessment.")
             else:
-                feedback_edits = render_choice_feedback(question, form_key)
+                feedback_edits = render_choice_feedback(question, form_key, positions=positions)
         elif is_pilot:
             fields = response_fields(question)
             multiple_key = choice_mark(question, pilot=True)
@@ -216,7 +246,7 @@ def render_editor(quiz_id, render_generic, *, evaluator=None):
                 answer_indices = _structured_key_controls(question, form_key)
         else:
             answer_indices = render_generic_mark(question, form_key)
-        additions = addition_controls(question, form_key, pilot=is_pilot)
+        additions = [] if flat else addition_controls(question, form_key, pilot=is_pilot)
         explanation = st.text_area("Explication du corrigé", value=question.get("explanation") or "",
                                    key=form_key + "_explanation")
         image = question.get("presentation_image") or {}
@@ -229,10 +259,11 @@ def render_editor(quiz_id, render_generic, *, evaluator=None):
             alt = st.text_input("Texte alternatif", value=image.get("alt", ""), key=form_key + "_alt")
             remove = bool(image) and st.checkbox("Retirer l’illustration", key=form_key + "_remove")
         preview_col, save_col = st.columns(2)
+        submit = st.button if flat else st.form_submit_button
         with preview_col:
-            preview = st.form_submit_button("Aperçu stagiaire")
+            preview = submit("Aperçu stagiaire")
         with save_col:
-            save = st.form_submit_button("Enregistrer pour les prochaines tentatives", type="primary")
+            save = submit("Enregistrer pour les prochaines tentatives", type="primary")
 
     if preview or save:
         try:
@@ -248,11 +279,7 @@ def render_editor(quiz_id, render_generic, *, evaluator=None):
                 presentation = with_generic_context(presentation, context_edits)
             changes = dict(labels=edited_labels if labels else None, response_edits=response_edits,
                            answer_indices=answer_indices, feedback_edits=feedback_edits, additions=additions)
-            draft = update_responses(presentation, pilot=is_pilot, **changes)
-            if (quiz_id == domain_player.ATELIER_ID and question.get("case_id") in domain_player.ATELIER_CASE_IDS
-                    and not domain_player.can_show_question(draft)):
-                raise ValueError("Cette modification empêcherait l’affichage interactif de l’atelier. "
-                                 "Vérifie les choix et la structure de la question avant de l’enregistrer.")
+            draft = update_responses(presentation, pilot=is_pilot, atelier=mode == "atelier", **changes)
             if preview:
                 page["preview"] = index, draft
             elif draft == question:
@@ -263,6 +290,7 @@ def render_editor(quiz_id, render_generic, *, evaluator=None):
                 page["revision"] += 1
                 questions[index] = draft
                 page["saved"] = True
+                st.session_state.pop(_PREVIEW, None)
                 page.pop("conflict", None)
                 page.pop("preview", None)
                 st.rerun()

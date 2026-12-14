@@ -251,6 +251,7 @@ def save_question_presentation(
     from utils.choice_labels import choice_labels
     from utils.generic_display_context import with_generic_context
     from utils.quiz_answer_edit import update_responses
+    from utils.domain_player import reader
     from utils.question_display import normalized_display
 
     if not isinstance(updated_question.get("question"), str) or not updated_question["question"].strip():
@@ -293,8 +294,11 @@ def save_question_presentation(
             if pilot:
                 raise ValueError("Renseigne le contexte du pré-assessment dans les réglages d’affichage.")
             presentation = with_generic_context(presentation, context_edits)
+        mode = reader(quiz)
+        if mode == "invalid" and current.get("training_mode") in ("multiple", "sort"):
+            raise ValueError("L’atelier est incomplet. Vérifie les modalités avant d’enregistrer le corrigé.")
         draft = update_responses(
-            presentation, pilot=pilot, labels=labels, response_edits=response_edits,
+            presentation, pilot=pilot, atelier=mode == "atelier", labels=labels, response_edits=response_edits,
             answer_indices=answer_indices, feedback_edits=feedback_edits, additions=additions,
         )
         changed = [key for key in current.keys() | draft.keys() if current.get(key) != draft.get(key)]

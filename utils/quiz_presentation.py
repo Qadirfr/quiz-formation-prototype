@@ -30,21 +30,22 @@ def render_question_preview(draft, *, quiz, render_generic, index, quiz_id=None,
     from utils import domain_player
 
     pilot = cdpo.is_prepared_pilot(quiz)
+    # Classify the draft as a whole, not just the saved version of this question.
+    questions = list(quiz.get("questions") or [])
+    if not pilot and 1 <= index <= len(questions):
+        questions[index - 1] = draft
+    rehearsal = {**quiz, "questions": questions}
+    reader = domain_player.reader(rehearsal)
     if pilot:
         cdpo.render_question_preview(draft, quiz=quiz)
-    elif quiz_id == domain_player.ATELIER_ID:
+    elif reader == "invalid":
+        st.warning("Un cas de cet atelier ne peut pas être affiché. Vérifie sa structure dans l’éditeur.")
+        return
+    elif reader == "atelier":
         from utils import atelier_ui
-
-        questions = list(quiz["questions"])
-        questions[index - 1] = draft
-        rehearsal = {**quiz, "questions": questions}
-        if not domain_player.supports(rehearsal, quiz_id):
-            st.warning("Un cas de cet atelier ne peut pas être affiché. Vérifie sa structure dans l’éditeur.")
-            return
-        # The draft is private to this preview. Never fall through to the generic scenario UI.
         return atelier_ui.render(rehearsal, evaluator, index=index - 1)
-    elif domain_player.supports(quiz, quiz_id) and domain_player.can_show_question(draft):
-        domain_player.render_preview(draft, quiz=quiz, index=index - 1)
+    elif reader == "classic":
+        domain_player.render_preview(draft, quiz=rehearsal, index=index - 1)
     else:
         identity = f"{quiz.get('quiz_title', '')}/{index}/{draft.get('question', '')}"
         key = "editor_" + sha256(identity.encode("utf-8")).hexdigest()[:16]

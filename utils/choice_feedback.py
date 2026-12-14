@@ -18,7 +18,7 @@ def _feedback_text(question, index, label):
     return str(question.get(f"feedback_{letter.lower()}") or "")
 
 
-def render_choice_feedback(question, form_key):
+def render_choice_feedback(question, form_key, *, positions=None):
     import streamlit as st
 
     labels = choice_labels(question)
@@ -28,8 +28,9 @@ def render_choice_feedback(question, form_key):
     edits = {}
     with st.expander("Explications associées aux choix"):
         st.caption("Si tu changes la bonne réponse, vérifie aussi l’explication de chaque choix.")
-        for i, value in enumerate(values):
-            letter = chr(ord("A") + i)
+        for visible, i in enumerate(positions if positions is not None else range(len(values))):
+            value = values[i]
+            letter = chr(ord("A") + visible)
             revised = st.text_area(f"Explication du choix {letter}", value=value, height=80,
                                    key=f"{form_key}_feedback_{i}")
             if revised != value:

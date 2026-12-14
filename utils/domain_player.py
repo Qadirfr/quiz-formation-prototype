@@ -1,4 +1,4 @@
-"""One-question learner view for the saved CDPO Domaine 1 quiz.
+"""Validated presentation for CDPO practice decks, independent of catalog IDs.
 
 Only display data travel to the browser. At submission the server rebuilds its
 own decks, validates the choices, and returns the native answers used by the
@@ -15,6 +15,7 @@ import math
 import re
 from pathlib import Path
 
+from utils.cdpo_preassessment import is_prepared_pilot
 from utils.interactive_activities import can_render_matching, can_render_ordering, shuffled_indexes
 from utils.interactive_lot2 import can_render_word_bank, parse_word_bank
 from utils.interactive_scenarios import MAX_STEPS, replay_path, validate_scenario
@@ -23,11 +24,6 @@ from utils.visual_hotspots import image_url, load_visual_image, valid_image_refe
 
 WIDGET = Path(__file__).with_name("domain_player_widget")
 UNKNOWN = "Je ne sais pas encore"
-CASE_IDS = frozenset(f"CDPO-D1-V3-{n}" for n in range(854, 894))
-ATELIER_ID = 10
-PLAYER_IDS = (4, ATELIER_ID)
-PLAYER_ACTIVITIES = {f"quiz:{i}": i for i in PLAYER_IDS}
-ATELIER_CASE_IDS = frozenset(f"CDPO-D1-AT-{n}" for n in range(854, 894))
 MODES = {
     "single_choice": "single", "true_false": "true_false", "matching": "match",
     "ordering": "order", "fill_blank": "fill", "image_hotspots": "image",
@@ -36,22 +32,53 @@ MODES = {
 BLANK = re.compile(r"\[\s*(?:\.{3}|…+)\s*\]")
 
 
-def supports(quiz, quiz_id):
-    """The catalog ID and the original question identities must both match."""
-    if type(quiz_id) is not int or not isinstance(quiz, dict):
-        return False
-    if quiz_id == 4:
-        expected = CASE_IDS
-    elif quiz_id == ATELIER_ID and ATELIER_ID > 0:
-        expected = ATELIER_CASE_IDS
-    else:
-        return False
+def reader(quiz):
+    """Select by content only. Access to the actual catalog entry is checked separately.
+
+    Keep old CDPO training sets in the end-of-quiz player. A declared workshop
+    must pass validation in its entirety; never degrade it to a generic scenario.
+    """
+    if not isinstance(quiz, dict):
+        return None
     questions = quiz.get("questions")
-    if not isinstance(questions, list) or len(questions) != len(expected):
-        return False
-    if not all(isinstance(q, dict) and isinstance(q.get("case_id"), str) for q in questions):
-        return False
-    return {q["case_id"] for q in questions} == expected and all(can_show_question(q) for q in questions)
+    if not isinstance(questions, list) or not questions:
+        return None
+    rows = [q for q in questions if isinstance(q, dict)]
+    explicit = any(q.get("training_mode") not in (None, "") for q in rows)
+    scope = str(quiz.get("training_scope") or "").strip().upper()
+    title = str(quiz.get("quiz_title") or "")
+    if scope and scope != "CDPO":
+        return None
+    if not scope and not (re.search(r"\bCDPO\b", title, re.I) or (
+            rows and all(str(q.get("training_scope") or "").upper() == "CDPO" for q in rows))):
+        return None
+    if not explicit:
+        # Legacy exercises are eligible only in the two supported training domains.
+        domain = re.compile(r"\bdomaine\s*0?[12]\b", re.I)
+        if not (domain.search(title) or (rows and all(
+                domain.search(str(q.get("domain") or "")) for q in rows))):
+            return None
+    kind = str(quiz.get("question_set_type") or "")
+    if re.search(r"pré[- ]?assessment|pre[- ]?assessment|examen|exam\b", kind + " " + title, re.I):
+        return None
+    invalid = "invalid" if explicit else None
+    ids = [q.get("case_id") for q in rows]
+    if len(rows) != len(questions) or not all(isinstance(k, str) and k.strip() for k in ids):
+        return invalid
+    if is_prepared_pilot(quiz):
+        return None
+    if len(set(ids)) != len(ids):
+        return invalid
+    if explicit and not all(q.get("training_mode") for q in rows):
+        return "invalid"
+    if not all(can_show_question(q) for q in rows):
+        return invalid
+    return "atelier" if explicit else "classic"
+
+
+def supports(quiz, quiz_id=None):
+    """Compatibility for callers of the old API; quiz_id is not a rendering rule."""
+    return reader(quiz) in ("classic", "atelier")
 
 
 def _flat_graph(q, mode):
@@ -62,7 +89,7 @@ def _flat_graph(q, mode):
     if q["scenario_start"] != first["id"] or len({c["label"] for c in choices}) != len(choices):
         return False
     if mode == "multiple":
-        if first["id"] != "Choix" or len(nodes) != len(choices) + 1:
+        if len(nodes) != len(choices) + 1:
             return False
         # Every first decision must lead to the same set minus that decision,
         # with identical wording and points whichever option was picked first.
@@ -80,8 +107,6 @@ def _flat_graph(q, mode):
         return True
     # Sorting is a linear graph; category identifiers are common to every row.
     categories = [(c["id"], c["label"]) for c in choices]
-    if first["id"] != "S1":
-        return False
     for i, node in enumerate(nodes):
         target = nodes[i + 1]["id"] if i + 1 < len(nodes) else "END"
         row = node["choices"]
@@ -95,61 +120,100 @@ def _flat_graph(q, mode):
 def _atelier_graph(q):
     if validate_scenario(q):
         return False
-    for node in q["scenario_nodes"]:
+    mode = q.get("training_mode") or "scenario"
+    nodes = q["scenario_nodes"]
+    if mode not in ("scenario", "multiple", "sort"):
+        return False
+    if q["scenario_start"] not in {n["id"] for n in nodes}:
+        return False
+    for node in nodes:
+        if not isinstance(node["prompt"], str) or node["id"] != node["id"].strip():
+            return False
         for choice in node["choices"]:
-            if not all(isinstance(choice[k], str) for k in ("id", "label", "next")):
+            if not all(isinstance(choice[k], str) and choice[k].strip() for k in ("id", "label", "next")):
                 return False
-    mode = q["training_mode"]
+            if choice["next"] != choice["next"].strip():
+                return False
+            if mode != "scenario" and float(choice["score"]) not in (0, 1):
+                return False
     if mode == "scenario":
-        return q["scenario_start"] not in ("Choix", "S1")
+        # A genuine fork changes the next situation. A second pick from
+        # the same list minus the first pick is not a scenario.
+        return (any(len({c["next"] for c in n["choices"]}) > 1 for n in nodes)
+                and not _flat_graph(q, "multiple"))
     return _flat_graph(q, mode)
 
 
 def can_show_question(q):
     """Leave imports with free text, attached documents or legacy shapes in the native reader."""
-    mode = MODES.get(q.get("type")) if isinstance(q.get("type"), str) else None
-    if not mode or not isinstance(q.get("question"), str):
+    try:
+        return isinstance(q, dict) and _valid_question(q)
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError):
+        return False
+
+
+def workshop_mode(q):
+    """Also used for historical answer snapshots, without looking up today's quiz."""
+    if isinstance(q, dict) and q.get("training_mode") and can_show_question(q):
+        return q["training_mode"]
+    return None
+
+
+def _valid_question(q):
+    mode = MODES.get(q.get("type"))
+    if not mode or not isinstance(q.get("question"), str) or not q["question"].strip():
         return False
     context = q.get("context") or q.get("case_context") or q.get("case_study")
     if isinstance(context, dict) and context.get("media"):
         return False
     if mode != "image" and (q.get("media") or q.get("image_url")):
         return False
-    if q.get("case_id") in ATELIER_CASE_IDS:
-        if not q["question"].strip():
-            return False
-        if mode == "scenario":
-            return q.get("training_mode") in ("scenario", "multiple", "sort") and _atelier_graph(q)
-        if q.get("training_mode") != mode or mode == "true_false":
-            return False
+    declared = q.get("training_mode")
+    if mode == "scenario":
+        return _atelier_graph(q)
+    if declared and declared != mode:
+        return False
     if mode in ("single", "true_false"):
         options = q.get("options")
-        return (isinstance(options, list) and 2 <= len(options) <= 26
+        if not (isinstance(options, list) and 2 <= len(options) <= 26
                 and all(isinstance(o, str) and o.strip() for o in options)
-                and any(not _unknown_option(o) for o in options))
+                and len({o.strip().casefold() for o in options}) == len(options)):
+            return False
+        correct = str(q.get("correct_answer") or "").strip()
+        return (isinstance(q.get("feedbacks") or {}, dict)
+                and any(label == correct.upper() or text == correct for label, text in _choices(q)))
     if mode == "match":
         pairs = q.get("pairs")
-        return isinstance(pairs, list) and all(isinstance(v, dict) for v in pairs) and can_render_matching(pairs)
+        return isinstance(pairs, list) and all(
+            isinstance(v, dict) and isinstance(v["left"], str) and isinstance(v["right"], str)
+            for v in pairs) and can_render_matching(pairs)
     if mode == "order":
         items = q.get("ordering_items") or q.get("items")
-        return (isinstance(items, list) and all(isinstance(v, dict) and v.get("text") for v in items)
-                and can_render_ordering(items))
+        key = q.get("correct_order")
+        return (isinstance(items, list) and all(isinstance(v, dict) and isinstance(v.get("text"), str)
+                and v["text"].strip() for v in items) and can_render_ordering(items)
+                and isinstance(key, list) and len(key) == len(items)
+                and {item["label"].upper() for item in items} == set(key))
     if mode == "fill":
         return can_render_word_bank(q, len(BLANK.findall(q["question"])))
     if mode == "image":
         url = image_url(q)
         return (isinstance(q.get("media") or {}, dict) and not url.startswith("https://")
                 and (not url.startswith("assets/") or Path(url).is_file()) and not validate_visual_question(q))
-    return not validate_scenario(q)
+    return False
 
 
 def _unknown_option(value):
     return str(value).strip().rstrip(".").casefold() == UNKNOWN.casefold()
 
 
+def visible_choice_positions(q):
+    """Map the player's letters to stored positions, including legacy abstentions."""
+    return [i for i, label in enumerate(q["options"]) if not _unknown_option(label)]
+
+
 def _choices(q):
-    return [(chr(65 + i), str(label)) for i, label in enumerate(q["options"])
-            if not _unknown_option(label)]
+    return [(chr(65 + i), str(q["options"][i])) for i in visible_choice_positions(q)]
 
 
 def _shuffled(values, case_id):
@@ -177,7 +241,7 @@ def _split_prompt(q):
             return prompt, {"text": str(text), "title": str(context.get("title") or context.get("label") or "Lire le contexte"),
                             "collapsed": bool(context.get("collapsible", True) and not context.get("expanded"))}
     parts = re.split(r"\n[ \t]*\n+", prompt)
-    if (q.get("case_id") in ATELIER_CASE_IDS and len(parts) == 1
+    if (q.get("training_mode") and len(parts) == 1
             and "\n" in prompt and prompt.endswith("?")):
         # Edits may keep only a single line break before the final question.
         parts = prompt.rsplit("\n", 1)
@@ -201,8 +265,10 @@ def _image_source(q):
 
 def _public_question(q):
     case_id = q["case_id"]
-    atelier = case_id in ATELIER_CASE_IDS
-    mode = q["training_mode"] if atelier else MODES[q["type"]]
+    atelier = bool(q.get("training_mode"))
+    mode = workshop_mode(q) if atelier else MODES[q["type"]]
+    if not mode:
+        raise ValueError("La modalité ne correspond pas à la structure de cette question.")
     prompt, context = _split_prompt(q)
     # The widget already gives these instructions beside the controls.
     if mode == "multiple":
@@ -224,7 +290,7 @@ def _public_question(q):
         nodes = q["scenario_nodes"]
         item["options"] = [c["label"] for c in nodes[0]["choices"]]
         if mode == "multiple":
-            item["needed"] = 2
+            item["needed"] = sum(float(c["score"]) == 1 for c in nodes[0]["choices"])
         else:
             item["rows"] = [node["prompt"] for node in nodes]
     elif mode == "match":
@@ -384,7 +450,7 @@ def _atelier_feedback(question, answer, result):
 def evaluate(question, answer, evaluate_answer):
     if answer != UNKNOWN:
         result = evaluate_answer(question, answer)
-        if question.get("case_id") in ATELIER_CASE_IDS and question["type"] == "branching_scenario":
+        if question["type"] == "branching_scenario" and workshop_mode(question):
             return _atelier_feedback(question, answer, result)
         return result
     # Explicit abstention is a scored answer even on an interactive exercise.
@@ -411,7 +477,7 @@ def render(quiz, attempt_id, *, learner_key=None):
     version = question_version(shown)
     scope = hashlib.sha256(f"{attempt_id}/{learner_key or ''}".encode()).hexdigest()[:20]
     payload = _component()(questions=shown, attempt_id=attempt_id, scope=scope, version=version,
-                           title=quiz.get("quiz_title", "Domaine 1"), preview=False,
+                           title=quiz.get("quiz_title", "CDPO"), preview=False,
                            key=f"domain_player_{scope}", default=None)
     if payload is None:
         return None
@@ -425,7 +491,7 @@ def render(quiz, attempt_id, *, learner_key=None):
 def render_preview(draft, *, quiz, index):
     shown = public_questions([draft])
     version = question_version(shown)
-    _component()(questions=shown, preview=True, number=index + 1, title=quiz.get("quiz_title", "Domaine 1"),
+    _component()(questions=shown, preview=True, number=index + 1, title=quiz.get("quiz_title", "CDPO"),
                  attempt_id=0, version=version, scope="preview", key=f"domain_preview_{version}", default=None)
 
 
@@ -433,7 +499,7 @@ def render_trainer_preview(quiz):
     """Run a full rehearsal in the trainer's browser and return only its close action."""
     shown = public_questions(quiz["questions"])
     version = question_version(shown)
-    result = _component()(questions=shown, preview=True, full_preview=True, title=quiz.get("quiz_title", "Domaine 1"),
+    result = _component()(questions=shown, preview=True, full_preview=True, title=quiz.get("quiz_title", "CDPO"),
                           attempt_id=0, version=version, scope="trainer-full", key=f"domain_full_preview_{version}",
                           default=None)
     return result == {"close_preview": True, "version": version}

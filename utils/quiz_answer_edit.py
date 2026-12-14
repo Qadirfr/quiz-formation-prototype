@@ -10,7 +10,12 @@ from utils.question_additions import apply_additions, new_correct_indices
 
 
 def update_responses(question, *, pilot, labels=None, response_edits=None, answer_indices=None,
-                     feedback_edits=None, additions=None):
+                     feedback_edits=None, additions=None, atelier=False):
+    if atelier and not pilot and question.get("training_mode") in ("multiple", "sort"):
+        from utils.atelier_editor import with_flat_controls
+        if additions or labels or feedback_edits:
+            raise ValueError("Utilise les contrôles de l’atelier pour modifier ces choix.")
+        return with_flat_controls(question, response_edits, answer_indices)
     draft = question
     additions = additions or []
     if not isinstance(additions, (tuple, list)) or not all(
@@ -48,8 +53,14 @@ def update_responses(question, *, pilot, labels=None, response_edits=None, answe
     draft = apply_additions(draft, additions, pilot=pilot)
     if replacement:
         if has_choice_key:
-            return with_choice_mark(draft, replacement, pilot=pilot)
-        if pilot:
-            return with_structured_mark(draft, replacement)
-        return with_generic_mark(draft, {"key": replacement})
+            draft = with_choice_mark(draft, replacement, pilot=pilot)
+        elif pilot:
+            draft = with_structured_mark(draft, replacement)
+        else:
+            draft = with_generic_mark(draft, {"key": replacement})
+    if atelier and not pilot:
+        from utils.domain_player import can_show_question
+        if not can_show_question(draft):
+            raise ValueError("Cette modification empêcherait l’affichage interactif de l’atelier. "
+                             "Vérifie les choix et la structure de la question avant de l’enregistrer.")
     return draft

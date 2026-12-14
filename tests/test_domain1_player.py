@@ -1,4 +1,4 @@
-"""Contract between the Domain 1 learner screen and the existing scoring/report formats."""
+"""CDPO content-based reader selection and scoring/report contracts."""
 from copy import deepcopy
 import json
 
@@ -56,13 +56,18 @@ def domain_quiz(questions):
             "training_scope": "CDPO", "questions": items}
 
 
-def test_only_the_published_domain_1_uses_this_player(domain_quiz):
+def test_classic_training_recognition_depends_on_content_not_catalog_id(domain_quiz):
     quiz = domain_quiz
     items = quiz["questions"]
     assert player.supports(quiz, 4)
     assert player.supports({**quiz, "questions": list(reversed(items))}, 4)
-    assert not player.supports(quiz, 3)
-    assert not player.supports(quiz, 5)
+    assert player.supports(quiz, 3)
+    assert player.supports(quiz, 5)
+    assert player.reader(quiz) == "classic"
+    assert player.reader({**quiz, "quiz_title": "CDPO – Domaine 2"}) == "classic"
+    assert player.reader({**quiz, "quiz_title": "CDPO – Domaine 3"}) is None
+    assert player.reader({**quiz, "quiz_title": "CDPO – Examen blanc Domaine 1"}) is None
+    assert player.reader({**quiz, "training_scope": "Autre"}) is None
     assert not player.supports({**quiz, "questions": [items[0], *items[:-1]]}, 4)
     for incompatible in (
         {**items[3], "ordering_items": ["Lire", "Signer"]},
@@ -104,10 +109,11 @@ def atelier_quiz(questions):
     return {"quiz_title": "Atelier de test", "training_scope": "CDPO", "questions": items}
 
 
-def test_atelier_uses_its_own_catalog_entry_and_eight_public_modes(atelier_quiz, domain_quiz):
-    assert player.supports(atelier_quiz, player.ATELIER_ID)
-    assert not player.supports(atelier_quiz, 4)
-    assert not player.supports(domain_quiz, player.ATELIER_ID)
+def test_atelier_can_move_catalog_and_keeps_all_eight_public_modes(atelier_quiz, domain_quiz):
+    assert player.reader(atelier_quiz) == "atelier"
+    assert player.supports(atelier_quiz, 4)
+    assert player.supports(atelier_quiz, 10)
+    assert player.supports(domain_quiz, 10)
     items = atelier_quiz["questions"]
     shown = player.public_questions(items)
     assert [v["mode"] for v in shown] == [q["training_mode"] for q in items]
@@ -117,7 +123,7 @@ def test_atelier_uses_its_own_catalog_entry_and_eight_public_modes(atelier_quiz,
     for private in ("Correction réservée", '"score":', '"rationale":', '"consequence":', '"key":'):
         assert private not in public
     items[0]["scenario_nodes"][1]["choices"][0]["next"] = "Choix"
-    assert not player.supports(atelier_quiz, player.ATELIER_ID)
+    assert not player.supports(atelier_quiz, 17)
 
 
 @pytest.mark.parametrize("pair, cards, scores", [
@@ -165,9 +171,9 @@ def test_atelier_trainer_rehearses_same_public_questions_without_an_attempt(atel
     from streamlit.testing.v1 import AppTest
     from utils import database
 
-    monkeypatch.setattr(database, "load_quiz", {player.ATELIER_ID: atelier_quiz}.__getitem__)
+    monkeypatch.setattr(database, "load_quiz", {17: atelier_quiz}.__getitem__)
     app = AppTest.from_string("from utils.quiz_editor_ui import render_editor\n"
-                              f"render_editor({player.ATELIER_ID}, None)").run()
+                              "render_editor(17, None)").run()
     next(b for b in app.button if b.label == "Tester les 40 questions").click().run()
     assert not app.exception
     widget, = app.get("component_instance")
@@ -179,8 +185,12 @@ def test_atelier_trainer_rehearses_same_public_questions_without_an_attempt(atel
     assert not args["marks"]
 
 
-@pytest.mark.parametrize("fixture", ["domain_quiz", "atelier_quiz"])
-def test_invited_learner_starts_player_and_loses_it_when_quiz_closes(fixture, monkeypatch, tmp_path, request):
+@pytest.mark.parametrize("fixture,domain,quiz_id", [
+    ("domain_quiz", 1, 4), ("domain_quiz", 2, 5),
+    ("atelier_quiz", 1, 10), ("atelier_quiz", 2, 17),
+])
+def test_invited_learner_starts_player_and_loses_it_when_quiz_closes(
+        fixture, domain, quiz_id, monkeypatch, tmp_path, request):
     from pathlib import Path
     import streamlit as st
     from streamlit.testing.v1 import AppTest
@@ -194,7 +204,11 @@ def test_invited_learner_starts_player_and_loses_it_when_quiz_closes(fixture, mo
         clear()
         request.addfinalizer(clear)
     quiz = request.getfixturevalue(fixture)
-    quiz_id = 4 if fixture == "domain_quiz" else player.ATELIER_ID
+    quiz["quiz_title"] = f"CDPO · Domaine {domain} · Entraînement"
+    if domain == 2:
+        for index, q in enumerate(quiz["questions"]):
+            q["case_id"] = f"revised-{index}"
+            q["domain"] = "Domaine 2"
     for i in range(quiz_id - 1):
         database.save_quiz({"quiz_title": f"Autre quiz {i}", "questions": []})
     assert database.save_quiz(quiz) == quiz_id
@@ -215,6 +229,8 @@ def test_invited_learner_starts_player_and_loses_it_when_quiz_closes(fixture, mo
     args = json.loads(component.proto.json_args)
     assert args["preview"] is False and args["attempt_id"] == app.session_state.active_attempt_id
     assert args["questions"] == player.public_questions(quiz["questions"])
+    if fixture == "atelier_quiz":
+        assert args["layout"]["domain"] == f"Domaine {domain}"
 
     # Keep another activity open to enforce the check for this exact quiz.
     revision = enrolment.cohorts()[0]["revision"]
@@ -398,8 +414,8 @@ def test_workshop_draft_preview_does_not_fall_back_to_steps(atelier_quiz, monkey
 
     monkeypatch.setattr(database, "load_quiz", lambda _: atelier_quiz)
     app = AppTest.from_string("from utils.quiz_editor_ui import render_editor\n"
-                              f"render_editor({player.ATELIER_ID}, None)").run()
-    app.toggle(key=f"edit_quiz_{player.ATELIER_ID}").set_value(True).run()
+                              "render_editor(17, None)").run()
+    app.toggle(key="edit_quiz_17").set_value(True).run()
     prompt = "Situation.\n\nQuelles options ? \nSélectionne deux propositions distinctes."
     next(t for t in app.text_area if t.label == "Énoncé").input(prompt)
     next(b for b in app.button if b.label == "Aperçu stagiaire").click().run()
@@ -453,3 +469,85 @@ def test_workshop_locks_one_answer_before_disclosing_feedback_and_finishes_from_
     send("reset", attempt=0)
     assert not state["marks"]
     assert send("close_preview", attempt=0) is True
+
+
+def test_rekeyed_workshop_graphs_in_other_domain_retain_their_grade_and_report(atelier_quiz):
+    from utils import atelier_ui
+    from utils.domain_attempt_ui import _scenario_summary
+
+    items = atelier_quiz["questions"][:2]
+    items.append(atelier_quiz["questions"][7])
+    original = deepcopy(items)
+    for i, q in enumerate(items):
+        q.update(case_id=f"new-{i}", domain="Domaine 2 — Responsabilités")
+        ids = {node["id"]: f"Node{j}" for j, node in enumerate(q["scenario_nodes"])}
+        if i == 2:  # Even a real scenario can have a first node named S1.
+            ids[q["scenario_start"]] = "S1"
+        q["scenario_start"] = ids[q["scenario_start"]]
+        for node in q["scenario_nodes"]:
+            node["id"] = ids[node["id"]]
+            for c in node["choices"]:
+                c["next"] = ids.get(c["next"], "END")
+    quiz = {**atelier_quiz, "questions": items, "quiz_title": "Copie atelier"}
+    before = deepcopy(quiz)
+    assert player.reader(quiz) == "atelier"
+    layout = atelier_ui.workshop_layout(quiz)
+    assert layout["domain"] == "Domaine 2"
+    assert "Domaine 1" not in layout["heading"] and layout["chapters"][-1]["end"] == 3
+    public = player.public_questions(items)
+    assert [q["mode"] for q in public] == ["multiple", "sort", "scenario"]
+    assert ["nodes" in q for q in public] == [False, False, True]
+    for j, selection in enumerate((picked(2, 1), picked(0, 0, 1, 0), picked("B", "A"))):
+        old = player._decode(original[j], player._public_question(original[j]), selection)
+        native = player._decode(items[j], public[j], selection)
+        assert _scenario_summary(items[j], native) == _scenario_summary(original[j], old)
+        expected = evaluate_scenario(original[j], old)
+        actual = player.evaluate(items[j], native, evaluate_scenario)
+        assert (actual["score"], actual["is_correct"]) == (expected["score"], expected["is_correct"])
+    assert quiz == before
+
+
+def test_reject_contradictory_modes_before_attempt_and_never_steal_preassessment(atelier_quiz):
+    from utils import atelier_ui
+    qs = atelier_quiz["questions"]
+    for q in [dict(qs[0], training_mode="scenario"), dict(qs[1], training_mode="scenario"),
+              dict(qs[7], training_mode="sort"), dict(qs[0], training_mode="unknown"),
+              dict(qs[1], scenario_nodes=[]), dict(qs[0], scenario_start="missing"),
+              dict(qs[2], correct_answer="Z"), dict(qs[4], correct_order=["Z"])]:
+        assert player.reader({**atelier_quiz, "questions": [q]}) == "invalid"
+    broken = deepcopy(qs[0])
+    broken["scenario_nodes"][2]["choices"][0]["score"] = .5
+    assert not player.can_show_question(broken)
+    assert player.reader({**atelier_quiz, "questions": [qs[0], dict(qs[1], training_mode=None)]}) == "invalid"
+    assert player.reader({**atelier_quiz, "questions": [qs[0], qs[0]]}) == "invalid"
+    pilot = {**atelier_quiz, "questions": [dict(qs[0], case_id=c) for c in cdpo_preassessment.CASE_IDS]}
+    assert cdpo_preassessment.is_prepared_pilot(pilot)
+    assert player.reader(pilot) is None
+    assert player.reader({**atelier_quiz, "training_scope": "Autre"}) is None
+    assert player.reader({**atelier_quiz, "question_set_type": "Examen blanc"}) is None
+    assert len(atelier_ui.workshop_layout({**atelier_quiz, "questions": qs[:13]})["chapters"]) == 2
+
+
+def test_workshop_binary_when_explicit(questions):
+    from utils.atelier_feedback import feedback
+    binary = dict(questions[1], training_mode="true_false", case_id="clone-2")
+    quiz = {"questions": [binary], "training_scope": "CDPO"}
+    assert player.reader(quiz) == "atelier"
+    public, = player.public_questions([binary])
+    assert public["mode"] == "true_false"
+    assert player._decode(binary, public, picked(1)) == "C"
+    mark = feedback(binary, public, "A", {"score": 1, "is_correct": True})
+    assert mark["ok"] and "A" in mark["lines"][0]
+
+
+def test_legacy_domain_snapshot_on_abstention_explains_a_valid_model_path(questions):
+    from utils.domain_attempt_ui import _scenario_summary
+
+    saved = dict(questions[-1], domain_player=True)
+    before = deepcopy(saved)
+    chosen, expected = _scenario_summary(saved, player.UNKNOWN)
+    assert chosen == [player.UNKNOWN]
+    assert saved["scenario_nodes"][0]["prompt"] in expected[0]
+    assert saved == before
+    broken = dict(saved, scenario_start="missing")
+    assert _scenario_summary(broken, player.UNKNOWN) == ([player.UNKNOWN], [])

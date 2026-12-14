@@ -76,7 +76,108 @@ def test_only_the_published_domain_1_uses_this_player(domain_quiz):
     assert not player.supports(pre, 3)
 
 
-def test_invited_learner_starts_player_and_loses_it_when_quiz_closes(domain_quiz, monkeypatch, tmp_path, request):
+@pytest.fixture
+def atelier_quiz(questions):
+    def choice(letter, label, correct, destination):
+        return dict(id=letter, label=label, next=destination, score=int(correct),
+                    consequence="Correction réservée", rationale="Correction réservée")
+
+    options = [choice(k, f"Option {k}", k in "AC", f"Suite{k}") for k in "ABCD"]
+    nodes = [dict(id="Choix", prompt="Premier choix", choices=options)]
+    for k in "ABCD":
+        nodes.append(dict(id=f"Suite{k}", prompt="Second choix",
+                          choices=[{**c, "next": "END"} for c in options if c["id"] != k]))
+    multiple = dict(type="branching_scenario", question="Quelles options ?", scenario_start="Choix",
+                    scenario_nodes=nodes)
+    rows = [dict(id=f"S{i}", prompt=f"Carte {i}", choices=[
+        choice(k, label, k == answer, f"S{i+1}" if i < 4 else "END")
+        for k, label in zip("AB", ["Oui", "Non"])]) for i, answer in enumerate("ABBA", 1)]
+    sort = dict(type="branching_scenario", question="Classe ces cartes.", scenario_start="S1",
+                scenario_nodes=rows)
+    scenario = deepcopy(questions[-1])
+    scenario["scenario_start"] = scenario["scenario_nodes"][0]["id"] = "Depart"
+    modes = ["multiple", "sort", "single", "match", "order", "fill", "image", "scenario"]
+    samples = [multiple, sort, questions[0], *questions[2:-1], scenario]
+    items = [dict(deepcopy(q), case_id=f"CDPO-D1-AT-{i}", source_case_id=f"CDPO-D1-V3-{i}",
+                  source_bank_id=i, training_mode=mode)
+             for i, (q, mode) in enumerate(list(zip(samples, modes)) * 5, 854)]
+    return {"quiz_title": "Atelier de test", "training_scope": "CDPO", "questions": items}
+
+
+def test_atelier_uses_its_own_catalog_entry_and_eight_public_modes(atelier_quiz, domain_quiz):
+    assert player.supports(atelier_quiz, player.ATELIER_ID)
+    assert not player.supports(atelier_quiz, 4)
+    assert not player.supports(domain_quiz, player.ATELIER_ID)
+    items = atelier_quiz["questions"]
+    shown = player.public_questions(items)
+    assert [v["mode"] for v in shown] == [q["training_mode"] for q in items]
+    assert shown[0]["needed"] == 2 and shown[0]["options"] == [f"Option {k}" for k in "ABCD"]
+    assert shown[1]["rows"] == [f"Carte {i}" for i in range(1, 5)] and shown[1]["options"] == ["Oui", "Non"]
+    public = json.dumps(shown, ensure_ascii=False)
+    for private in ("Correction réservée", '"score":', '"rationale":', '"consequence":', '"key":'):
+        assert private not in public
+    items[0]["scenario_nodes"][1]["choices"][0]["next"] = "Choix"
+    assert not player.supports(atelier_quiz, player.ATELIER_ID)
+
+
+@pytest.mark.parametrize("pair, cards, scores", [
+    ((0, 2), (0, 1, 1, 0), [1, 1]), ((2, 0), (0, 1, 1, 0), [1, 1]),
+    ((1, 2), (1, 1, 1, 0), [0.5, 0.75]), ((1, 3), (1, 0, 0, 1), [0, 0]),
+])
+def test_atelier_grades_two_distinct_picks_and_reusable_categories(atelier_quiz, pair, cards, scores):
+    items = atelier_quiz["questions"][:2]
+    answers = player.decode_submission(items, 71, submission(items, [picked(*pair), picked(*cards)]))
+    for i, item in enumerate(items, 1):
+        native = evaluate_scenario(item, answers[i])
+        assert native["score"] == scores[i - 1]
+        assert player.evaluate(item, answers[i], evaluate_scenario)["score"] == native["score"]
+
+
+def test_atelier_report_shows_each_expected_choice_once_even_after_an_error(atelier_quiz):
+    from utils.domain_attempt_ui import _scenario_summary
+
+    items = atelier_quiz["questions"][:2]
+    answers = player.decode_submission(items, 71, submission(items, [picked(1, 2), picked(1, 1, 1, 0)]))
+    expected = ["Option A", "Option C"]
+    assert _scenario_summary(items[0], answers[1]) == (["Option B", "Option C"], expected)
+    assert _scenario_summary(items[0], player.UNKNOWN) == ([player.UNKNOWN], expected)
+    chosen, correct = _scenario_summary(items[1], answers[2])
+    assert chosen[0] == "Carte 1 → Non" and correct[0] == "Carte 1 → Oui"
+    scenario = atelier_quiz["questions"][7]
+    chosen, correct = _scenario_summary(scenario, player.UNKNOWN)
+    assert chosen == [player.UNKNOWN]
+    assert len(correct) >= 1 and scenario["scenario_nodes"][0]["prompt"] in correct[0]
+    feedback = player.evaluate(items[0], answers[1], evaluate_scenario)
+    assert "SuiteB" not in feedback["selected_feedback"] + feedback["correct_feedback"]
+
+
+@pytest.mark.parametrize("index, bad", [
+    (0, picked(1)), (0, picked(2, 2)), (0, picked(0, 1, 2)), (0, picked(0, 4)),
+    (1, picked(0, 1, 1)), (1, picked(0, 1, 2, 1)), (1, picked(0, True, 1, 0)),
+])
+def test_atelier_rejects_malformed_answers(atelier_quiz, index, bad):
+    items = [atelier_quiz["questions"][index]]
+    with pytest.raises(ValueError):
+        player.decode_submission(items, 71, submission(items, [bad]))
+
+
+def test_atelier_trainer_rehearses_same_public_questions_without_an_attempt(atelier_quiz, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+    from utils import database
+
+    monkeypatch.setattr(database, "load_quiz", {player.ATELIER_ID: atelier_quiz}.__getitem__)
+    app = AppTest.from_string("from utils.quiz_editor_ui import render_editor\n"
+                              f"render_editor({player.ATELIER_ID}, None)").run()
+    next(b for b in app.button if b.label == "Tester les 40 questions").click().run()
+    assert not app.exception
+    widget, = app.get("component_instance")
+    args = json.loads(widget.proto.json_args)
+    assert args["full_preview"] and args["preview"] and args["attempt_id"] == 0
+    assert args["questions"] == player.public_questions(atelier_quiz["questions"])
+
+
+@pytest.mark.parametrize("fixture", ["domain_quiz", "atelier_quiz"])
+def test_invited_learner_starts_player_and_loses_it_when_quiz_closes(fixture, monkeypatch, tmp_path, request):
     from pathlib import Path
     import streamlit as st
     from streamlit.testing.v1 import AppTest
@@ -89,11 +190,13 @@ def test_invited_learner_starts_player_and_loses_it_when_quiz_closes(domain_quiz
                   session_db.init_session_db.cache_clear):
         clear()
         request.addfinalizer(clear)
-    for i in range(3):
+    quiz = request.getfixturevalue(fixture)
+    quiz_id = 4 if fixture == "domain_quiz" else player.ATELIER_ID
+    for i in range(quiz_id - 1):
         database.save_quiz({"quiz_title": f"Autre quiz {i}", "questions": []})
-    assert database.save_quiz(domain_quiz) == 4
+    assert database.save_quiz(quiz) == quiz_id
     today = enrolment.today()
-    enrolment.cohort_settings("Essai", today, today, today, ["quiz:4"])
+    enrolment.cohort_settings("Essai", today, today, today, [f"quiz:{quiz_id}"])
     code = enrolment.invite("Stagiaire", "test-d1", "Essai")
     app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=45)
     app.secrets = {}
@@ -107,7 +210,7 @@ def test_invited_learner_starts_player_and_loses_it_when_quiz_closes(domain_quiz
     assert component.proto.component_name.endswith("domain_question_player")
     args = json.loads(component.proto.json_args)
     assert args["preview"] is False and args["attempt_id"] == app.session_state.active_attempt_id
-    assert args["questions"] == player.public_questions(domain_quiz["questions"])
+    assert args["questions"] == player.public_questions(quiz["questions"])
 
     # Keep another activity open to enforce the check for this exact quiz.
     revision = enrolment.cohorts()[0]["revision"]
@@ -211,14 +314,14 @@ def test_submission_belongs_to_this_attempt_and_question_version(questions):
 
 
 def test_retry_preserves_original_score_snapshot_and_readable_report(questions, monkeypatch, tmp_path, request):
-    from unittest.mock import Mock
+    from unittest.mock import MagicMock, Mock
     from utils import domain_attempt_ui as ui, learner_db as db
 
     monkeypatch.setenv("APP_DATABASE_MODE", "sqlite")
     monkeypatch.setenv("SQLITE_DB_PATH", str(tmp_path / "attempt.sqlite"))
     db.init_learner_db.cache_clear()
     request.addfinalizer(db.init_learner_db.cache_clear)
-    monkeypatch.setattr(ui, "st", Mock())
+    monkeypatch.setattr(ui, "st", MagicMock())
     title = "Exercices de lecture"
     visual, scenario = questions[-2:]
     quiz = {"quiz_title": title, "questions": [visual, scenario]}
@@ -236,6 +339,7 @@ def test_retry_preserves_original_score_snapshot_and_readable_report(questions, 
     report = Mock()
     ui.run_attempt(quiz, attempt, learner, native_grade, str, report)
     assert report.call_count == 1
+    ui.st.empty.return_value.empty.assert_called_once_with()
     summary, rows = report.call_args.args
     assert len(rows) == 2 and summary["id"] == attempt
     assert rows[0]["score"] == 0 and 0 < rows[1]["score"] < 1

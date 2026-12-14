@@ -3,6 +3,7 @@
 const root = document.getElementById("player");
 const labels = {
   single: "Choix unique", true_false: "Vrai ou faux", match: "Association",
+  multiple: "Sélection multiple", sort: "Tri de cartes",
   order: "Remise en ordre", fill: "Texte à compléter", image: "Image cliquable",
   scenario: "Scénario à décisions",
 };
@@ -105,8 +106,9 @@ function isComplete(q, answer) {
     return v.length === q.needed && v.every(p => p && Number.isFinite(p.x) && Number.isFinite(p.y)
       && p.x >= 0 && p.x <= 100 && p.y >= 0 && p.y <= 100);
   }
-  const size = {match: q.rows?.length, order: q.options?.length, fill: q.slots}[q.mode] ?? 1;
-  return v.length === size && new Set(v).size === size
+  const size = {multiple: q.needed, sort: q.rows?.length, match: q.rows?.length,
+    order: q.options?.length, fill: q.slots}[q.mode] ?? 1;
+  return v.length === size && (q.mode === "sort" || new Set(v).size === size)
     && Array.from(v).every(i => Number.isInteger(i) && i >= 0 && i < q.options.length);
 }
 
@@ -139,10 +141,43 @@ function setValues(values, focus) {
 }
 
 function listOfChoices(q, answer) {
-  const list = element("div", "list");
+  const multi = q.mode === "multiple";
+  const list = element("div", multi ? "list multi" : "list");
+  if (multi) {
+    list.append(element("p", "instruction",
+      "Sélectionne " + q.needed + " propositions. Pour changer un choix, décoche-le d’abord."));
+  }
   q.options.forEach((text, i) => {
-    list.append(option(text, answer.values[0] === i, "",
-      () => setValues([i], '[data-choice="' + i + '"]'), {choice: i}));
+    const selected = answer.values.includes(i);
+    const pick = option(text, selected, "", () => {
+      const values = !multi ? [i] : selected ? answer.values.filter(v => v !== i) : [...answer.values, i];
+      setValues(values, '[data-choice="' + i + '"]');
+    }, {choice: i});
+    pick.disabled = multi && !selected && answer.values.length >= q.needed;
+    list.append(pick);
+  });
+  return list;
+}
+
+function sortFields(q, answer) {
+  const list = element("div", "list");
+  list.append(element("p", "instruction", "Choisis une catégorie par carte. Une catégorie peut servir plusieurs fois."));
+  q.rows.forEach((label, row) => {
+    const card = element("fieldset", "sortcard");
+    const buttons = element("div", "sort-options");
+    q.options.forEach((text, i) => {
+      const action = "sort-" + row + "-" + i;
+      const button = control("", () => {
+        // Categories may repeat. Keep unanswered rows explicit, even when
+        // the learner starts at the last card.
+        const values = q.rows.map((_, n) => n === row ? i : answer.values[n] ?? null);
+        setValues(values, '[data-action="' + action + '"]');
+      }, {action});
+      button.setAttribute("aria-pressed", String(answer.values[row] === i));
+      buttons.append(formatted(button, text));
+    });
+    card.append(formatted(element("legend"), label), buttons);
+    list.append(card);
   });
   return list;
 }
@@ -152,7 +187,8 @@ function slots(q, answer) {
   const count = q.mode === "match" ? q.rows.length : q.slots;
   const names = q.mode === "match" ? q.rows : Array.from({length: count}, (_, i) => "Champ " + (i + 1));
   container.append(element("p", "instruction", q.mode === "match"
-    ? "Choisis une réponse pour chaque élément à associer." : "Choisis le terme de chaque champ."));
+    ? "Chaque réponse s’utilise une seule fois. Clique sur une ligne pour modifier ton choix."
+    : "Choisis le terme de chaque champ."));
   const list = element("div", "list");
   const firstEmpty = names.findIndex((_, i) => !Number.isInteger(answer.values[i]));
   const opened = activeSlot ?? firstEmpty;
@@ -247,8 +283,13 @@ function imageFields(q, answer) {
   const container = element("div");
   const total = q.needed;
   const placed = answer.values.length;
-  container.append(element("p", "instruction", total === 1 ? "Place un repère sur l’image."
-    : "Place " + total + " repères sur l’image."));
+  // The workshop supplies a transcription for each image region, including
+  // details that would otherwise be hard to read on a phone.
+  const described = q.zones?.length && q.zones.every(zone => zone.description);
+  if (!described || total !== 1) {
+    container.append(element("p", "instruction", total === 1 ? "Place un repère sur l’image."
+      : "Place " + total + " repères sur l’image."));
+  }
   if (!safeImage(q.image)) {
     container.append(element("p", "alert", "L’illustration est indisponible."));
     return container;
@@ -286,21 +327,28 @@ function imageFields(q, answer) {
   });
   figure.append(board);
   if (q.caption) figure.append(formatted(element("figcaption"), q.caption));
-  container.append(figure);
   const regions = element("details", "quick-map");
   regions.dataset.regions = "";
-  regions.append(element("summary", "", "Choisir une zone par son intitulé"));
+  regions.open = Boolean(described);
+  regions.append(element("summary", "", described ? "Ou choisis dans la liste" : "Choisir une zone par son intitulé"));
   const group = element("div", "list");
   (q.zones || []).forEach((zone, i) => {
     const selected = answer.values.some(p => p.x === zone.x && p.y === zone.y);
     const pick = option(zone.label, selected, String.fromCharCode(65 + i), () => {
       addPoint(zone.x, zone.y, "[data-regions] summary");
     }, {zone: i});
+    if (described) pick.querySelector(".answer-text").append(element("span", "zone-description", zone.description));
     pick.disabled = placed >= total || selected;
     group.append(pick);
   });
   regions.append(group);
-  container.append(regions);
+  if (described) {
+    const layout = element("div", "image-layout");
+    layout.append(figure, regions);
+    container.append(layout);
+  } else {
+    container.append(figure, regions);
+  }
   if (placed) {
     const footer = element("div", "inline-controls");
     footer.append(element("p", "muted", placed + " / " + total + (total === 1 ? " repère placé" : " repères placés")),
@@ -410,7 +458,8 @@ function questionScreen() {
   card.append(heading);
   appendContext(card, q);
   appendIllustration(card, q);
-  const fields = {single: listOfChoices, true_false: listOfChoices, match: slots, fill: slots,
+  const fields = {single: listOfChoices, true_false: listOfChoices, multiple: listOfChoices,
+    sort: sortFields, match: slots, fill: slots,
     order: ordering, image: imageFields, scenario};
   card.append(fields[q.mode](q, answer));
   const unknown = element("div", "unknown");

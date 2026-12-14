@@ -8,7 +8,7 @@ import streamlit as st
 from PIL import Image, ImageOps
 
 from utils import cdpo_preassessment as cdpo
-from utils import database
+from utils import database, domain_player
 from utils.choice_feedback import render_choice_feedback
 from utils.choice_labels import choice_labels
 from utils.generic_display_context import render_generic_context, with_generic_context
@@ -100,22 +100,21 @@ def _structured_key_controls(question, form_key):
 
 def _trainer_preview(quiz_id):
     """This control reads the saved quiz only when a trainer opens the rehearsal."""
-    if quiz_id != 4:
+    if quiz_id not in domain_player.PLAYER_IDS:
         return
-    from utils import domain_player
 
-    flag = "domain_full_preview_active"
-    if not st.session_state.get(flag):
+    flag = "domain_full_preview_quiz"
+    if st.session_state.get(flag) != quiz_id:
         st.button("Tester les 40 questions", key="domain_full_preview_open",
-                  on_click=st.session_state.update, args=({flag: True},))
+                  on_click=st.session_state.update, args=({flag: quiz_id},))
         return
     st.button("Revenir à l’éditeur", key="domain_full_preview_close",
-              on_click=st.session_state.update, args=({flag: False},))
+              on_click=st.session_state.update, args=({flag: None},))
     quiz = database.load_quiz(quiz_id)
     if domain_player.supports(quiz, quiz_id):
         st.caption("Aperçu formateur du quiz enregistré. Tu peux parcourir les 40 questions sans créer de tentative.")
         if domain_player.render_trainer_preview(quiz):
-            st.session_state[flag] = False
+            st.session_state[flag] = None
             st.rerun()
     else:
         st.info("L’aperçu complet est disponible pour le quiz autonome du domaine 1.")
@@ -243,6 +242,10 @@ def render_editor(quiz_id, render_generic):
             changes = dict(labels=edited_labels if labels else None, response_edits=response_edits,
                            answer_indices=answer_indices, feedback_edits=feedback_edits, additions=additions)
             draft = update_responses(presentation, pilot=is_pilot, **changes)
+            if (quiz_id == domain_player.ATELIER_ID and question.get("case_id") in domain_player.ATELIER_CASE_IDS
+                    and not domain_player.can_show_question(draft)):
+                raise ValueError("Cette modification empêcherait l’affichage interactif de l’atelier. "
+                                 "Vérifie les choix et la structure de la question avant de l’enregistrer.")
             if preview:
                 page["preview"] = index, draft
             elif draft == question:

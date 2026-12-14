@@ -17,13 +17,17 @@ from pathlib import Path
 
 from utils.interactive_activities import can_render_matching, can_render_ordering, shuffled_indexes
 from utils.interactive_lot2 import can_render_word_bank, parse_word_bank
-from utils.interactive_scenarios import MAX_STEPS, validate_scenario
+from utils.interactive_scenarios import MAX_STEPS, replay_path, validate_scenario
 from utils.visual_hotspots import image_url, load_visual_image, valid_image_reference, validate_visual_question
 
 
 WIDGET = Path(__file__).with_name("domain_player_widget")
 UNKNOWN = "Je ne sais pas encore"
 CASE_IDS = frozenset(f"CDPO-D1-V3-{n}" for n in range(854, 894))
+ATELIER_ID = 10
+PLAYER_IDS = (4, ATELIER_ID)
+PLAYER_ACTIVITIES = {f"quiz:{i}": i for i in PLAYER_IDS}
+ATELIER_CASE_IDS = frozenset(f"CDPO-D1-AT-{n}" for n in range(854, 894))
 MODES = {
     "single_choice": "single", "true_false": "true_false", "matching": "match",
     "ordering": "order", "fill_blank": "fill", "image_hotspots": "image",
@@ -34,14 +38,71 @@ BLANK = re.compile(r"\[\s*(?:\.{3}|…+)\s*\]")
 
 def supports(quiz, quiz_id):
     """The catalog ID and the original question identities must both match."""
-    if type(quiz_id) is not int or quiz_id != 4 or not isinstance(quiz, dict):
+    if type(quiz_id) is not int or not isinstance(quiz, dict):
+        return False
+    if quiz_id == 4:
+        expected = CASE_IDS
+    elif quiz_id == ATELIER_ID and ATELIER_ID > 0:
+        expected = ATELIER_CASE_IDS
+    else:
         return False
     questions = quiz.get("questions")
-    if not isinstance(questions, list) or len(questions) != len(CASE_IDS):
+    if not isinstance(questions, list) or len(questions) != len(expected):
         return False
     if not all(isinstance(q, dict) and isinstance(q.get("case_id"), str) for q in questions):
         return False
-    return ({q["case_id"] for q in questions} == CASE_IDS and all(can_show_question(q) for q in questions))
+    return {q["case_id"] for q in questions} == expected and all(can_show_question(q) for q in questions)
+
+
+def _flat_graph(q, mode):
+    """Only flatten graphs whose labels, routing and grades survive the conversion."""
+    nodes = q["scenario_nodes"]
+    first = nodes[0]
+    choices = first["choices"]
+    if q["scenario_start"] != first["id"] or len({c["label"] for c in choices}) != len(choices):
+        return False
+    if mode == "multiple":
+        if first["id"] != "Choix" or len(nodes) != len(choices) + 1:
+            return False
+        # Every first decision must lead to the same set minus that decision,
+        # with identical wording and points whichever option was picked first.
+        original = {c["id"]: (c["label"], float(c["score"])) for c in choices}
+        if sum(float(c["score"]) == 1 for c in choices) != 2:
+            return False
+        by_id = {node["id"]: node for node in nodes[1:]}
+        for choice in choices:
+            follow = by_id.get(choice["next"])
+            if not follow or any(c["next"] != "END" for c in follow["choices"]):
+                return False
+            actual = {c["id"]: (c["label"], float(c["score"])) for c in follow["choices"]}
+            if actual != {key: pair for key, pair in original.items() if key != choice["id"]}:
+                return False
+        return True
+    # Sorting is a linear graph; category identifiers are common to every row.
+    categories = [(c["id"], c["label"]) for c in choices]
+    if first["id"] != "S1":
+        return False
+    for i, node in enumerate(nodes):
+        target = nodes[i + 1]["id"] if i + 1 < len(nodes) else "END"
+        row = node["choices"]
+        if ([(c["id"], c["label"]) for c in row] != categories
+                or any(c["next"] != target for c in row)
+                or sum(float(c["score"]) == 1 for c in row) != 1):
+            return False
+    return True
+
+
+def _atelier_graph(q):
+    if validate_scenario(q):
+        return False
+    for node in q["scenario_nodes"]:
+        for choice in node["choices"]:
+            if not all(isinstance(choice[k], str) for k in ("id", "label", "next")):
+                return False
+    mode = q["training_mode"]
+    if mode == "scenario":
+        return q["scenario_start"] not in ("Choix", "S1")
+    return _flat_graph(q, mode)
 
 
 def can_show_question(q):
@@ -54,6 +115,13 @@ def can_show_question(q):
         return False
     if mode != "image" and (q.get("media") or q.get("image_url")):
         return False
+    if q.get("case_id") in ATELIER_CASE_IDS:
+        if not q["question"].strip():
+            return False
+        if mode == "scenario":
+            return q.get("training_mode") in ("scenario", "multiple", "sort") and _atelier_graph(q)
+        if q.get("training_mode") != mode or mode == "true_false":
+            return False
     if mode in ("single", "true_false"):
         options = q.get("options")
         return (isinstance(options, list) and 2 <= len(options) <= 26
@@ -129,8 +197,14 @@ def _image_source(q):
 
 def _public_question(q):
     case_id = q["case_id"]
-    mode = MODES[q["type"]]
+    atelier = case_id in ATELIER_CASE_IDS
+    mode = q["training_mode"] if atelier else MODES[q["type"]]
     prompt, context = _split_prompt(q)
+    # The widget already gives these instructions beside the controls.
+    if mode == "multiple":
+        prompt = prompt.removesuffix(" Sélectionne deux propositions distinctes.")
+    elif mode == "sort":
+        prompt = prompt.removesuffix(" Une catégorie peut servir plusieurs fois.")
     item = {"id": case_id, "mode": mode, "prompt": prompt}
     if context:
         item["context"] = context
@@ -140,11 +214,20 @@ def _public_question(q):
                                 "caption": str(image.get("caption") or "")}
     if mode in ("single", "true_false"):
         item["options"] = [text for _, text in _choices(q)]
+    elif mode in ("multiple", "sort"):
+        nodes = q["scenario_nodes"]
+        item["options"] = [c["label"] for c in nodes[0]["choices"]]
+        if mode == "multiple":
+            item["needed"] = 2
+        else:
+            item["rows"] = [node["prompt"] for node in nodes]
     elif mode == "match":
         pairs = q["pairs"]
         # Sort before shuffling so the public order cannot encode the pair mapping.
-        options = sorted(pair["right"] for pair in pairs)
-        item.update(rows=[pair["left"] for pair in pairs], options=_shuffled(options, case_id))
+        options = _shuffled(sorted(pair["right"] for pair in pairs), case_id)
+        if atelier and options == [pair["right"] for pair in pairs]:
+            options = options[1:] + options[:1]
+        item.update(rows=[pair["left"] for pair in pairs], options=options)
     elif mode == "order":
         item["options"] = [text for _, text in _order(q)]
     elif mode == "fill":
@@ -156,12 +239,19 @@ def _public_question(q):
         item.update(image=_image_source(q), alt=str(media.get("alt_text") or ""),
                     caption=str(media.get("caption") or ""), needed=sum(bool(z["is_target"]) for z in zones),
                     zones=[{"label": z["label"], "x": z["x_pct"], "y": z["y_pct"]} for z in zones])
+        if atelier:
+            # Use only the accessible descriptions, never the hotspot feedback.
+            parts = item["alt"].split(" ; ")
+            prefixes = [f"{z['id']}. {z['label']} : " for z in zones]
+            if len(parts) == len(zones) and all(t.startswith(p) for t, p in zip(parts, prefixes)):
+                for zone, text, prefix in zip(item["zones"], parts, prefixes):
+                    zone["description"] = text.removeprefix(prefix)
     elif mode == "scenario":
+        fields = ("id", "label", "next") if atelier else ("id", "label", "next", "consequence")
         item["start"] = q["scenario_start"]
         item["nodes"] = [
             {"id": node["id"], "prompt": node["prompt"],
-             "choices": [{k: c[k] for k in ("id", "label", "next", "consequence")}
-                         for c in node["choices"]]}
+             "choices": [{k: c[k] for k in fields} for c in node["choices"]]}
             for node in q["scenario_nodes"]
         ]
     return item
@@ -176,9 +266,9 @@ def question_version(visible):
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def _indexes(values, size, count):
+def _indexes(values, size, count, *, distinct=True):
     if (len(values) != count or any(type(v) is not int or v < 0 or v >= size for v in values)
-            or len(set(values)) != count):
+            or distinct and len(set(values)) != count):
         raise ValueError("Vérifie les choix avant de remettre ta copie.")
 
 
@@ -233,6 +323,13 @@ def _decode(q, shown, answer):
     if mode in ("single", "true_false"):
         _indexes(values, len(options), 1)
         return _choices(q)[values[0]][0]
+    if mode in ("multiple", "sort"):
+        count = shown["needed"] if mode == "multiple" else len(shown["rows"])
+        _indexes(values, len(options), count, distinct=mode == "multiple")
+        # Reconstruct a real path from the server's copy, never trust submitted IDs.
+        nodes = q["scenario_nodes"]
+        ids = [nodes[0]["choices"][v]["id"] for v in values]
+        return _scenario_path({"start": q["scenario_start"], "nodes": nodes}, ids)
     if mode == "match":
         _indexes(values, len(options), len(shown["rows"]))
         return {row: options[v] for row, v in zip(shown["rows"], values)}
@@ -257,9 +354,33 @@ def decode_submission(questions, attempt_id, payload):
     return {i: _decode(q, view, a) for i, (q, view, a) in enumerate(zip(questions, shown, answers), 1)}
 
 
+def _atelier_feedback(question, answer, result):
+    """Keep the native grade but not internal node names or navigation instructions."""
+    path = replay_path(question, answer.get("path") if isinstance(answer, dict) else None)
+    if not path["complete"]:
+        return result
+    labels = {"multiple": "Choix", "sort": "Carte", "scenario": "Décision"}
+    label = labels[question["training_mode"]]
+    choices = [step["choice"] for step in path["history"]]
+    correct = sum(float(c["score"]) == 1 for c in choices)
+    details = [
+        f"{label} {i} : {choice.get('rationale') or choice['consequence']}"
+        for i, choice in enumerate(choices, 1)
+    ]
+    if question.get("explanation"):
+        details.append(question["explanation"])
+    if question.get("remediation"):
+        details.append(question["remediation"])
+    return {**result, "selected_feedback": f"Réponses correctes : {correct} sur {len(choices)}.",
+            "correct_feedback": "\n\n".join(details)}
+
+
 def evaluate(question, answer, evaluate_answer):
     if answer != UNKNOWN:
-        return evaluate_answer(question, answer)
+        result = evaluate_answer(question, answer)
+        if question.get("case_id") in ATELIER_CASE_IDS and question["type"] == "branching_scenario":
+            return _atelier_feedback(question, answer, result)
+        return result
     # Explicit abstention is a scored answer even on an interactive exercise.
     result = evaluate_answer(question, None)
     if question["type"] == "image_hotspots":

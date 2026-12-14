@@ -66,6 +66,7 @@ from utils.visual_templates import (
 from utils.export_utils import quiz_to_csv_bytes, quiz_to_json_bytes, quiz_to_markdown, quiz_to_markdown_bytes
 from utils.file_reader import clean_training_text, read_uploaded_file
 from utils import cdpo_preassessment as cdpo
+from utils import domain_player
 from utils.quiz_presentation import render_presentation_image
 from utils.learner_db import (
     get_learner_attempt,
@@ -6970,16 +6971,17 @@ def learner_app(account=None) -> None:
         if st.button("Déconnexion", key="qa_v22_13_nav_logout", width="stretch"):
             logout()
 
+    activity = st.session_state.get("attempt_activity")
+    player_quiz_id = domain_player.PLAYER_ACTIVITIES.get(activity)
     if (
         learner_page == "Passer un quiz / s’entraîner"
         and account
-        and st.session_state.get("attempt_activity") == "quiz:4"
-        and "quiz:4" in account["activities"]
+        and player_quiz_id is not None
+        and activity in account["activities"]
         and st.session_state.active_attempt_id
     ):
-        from utils import domain_player
         active = st.session_state.active_quiz_for_test
-        if domain_player.supports(active, 4):
+        if domain_player.supports(active, player_quiz_id):
             from utils.domain_attempt_ui import run_attempt
             run_attempt(active, st.session_state.active_attempt_id, learner, evaluate_answer,
                         recommendation_from_percentage, render_attempt_report)
@@ -7382,10 +7384,8 @@ def learner_app(account=None) -> None:
                         st.session_state.active_attempt_id = attempt_id
                         st.session_state.active_quiz_for_test = loaded_quiz
                         st.session_state.last_completed_attempt_id = None
-                        if selected["id"] == 4:
-                            from utils import domain_player
-                            if domain_player.supports(loaded_quiz, selected["id"]):
-                                st.rerun()
+                        if domain_player.supports(loaded_quiz, selected["id"]):
+                            st.rerun()
                         st.success("Quiz démarré. Réponds aux questions ci-dessous.")
 
         active_quiz = st.session_state.active_quiz_for_test

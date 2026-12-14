@@ -10,7 +10,9 @@ from utils.visual_hotspots import hit_zone
 
 
 def run_attempt(quiz, attempt_id, learner, evaluator, recommend, report):
-    answers = domain_player.render(quiz, attempt_id, learner_key=learner["id"])
+    player_slot = st.empty()
+    with player_slot.container():
+        answers = domain_player.render(quiz, attempt_id, learner_key=learner["id"])
     if answers is None:
         return
     results = []
@@ -35,6 +37,8 @@ def run_attempt(quiz, attempt_id, learner, evaluator, recommend, report):
         st.error("Le bilan n’a pas pu être affiché. Tes réponses sont conservées dans cet onglet.")
         st.button("Réessayer", key=f"domain_retry_{attempt_id}")
         return
+    # Remove the pending component only after a successful submission and readback.
+    player_slot.empty()
     st.session_state.last_completed_attempt_id = attempt_id
     st.session_state.active_attempt_id = None
     st.session_state.active_quiz_for_test = None
@@ -53,6 +57,11 @@ def _read_answer(value):
 
 def _answer_lines(question, value):
     kind = question["type"]
+    if kind == "fill_blank" and question.get("case_id") in domain_player.ATELIER_CASE_IDS:
+        if isinstance(value, dict):
+            return [f"[{i}] {value.get(str(i), '')}" for i in range(1, len(value) + 1)]
+        if isinstance(value, list):
+            return [f"[{i}] {word}" for i, word in enumerate(value, 1)]
     if isinstance(value, str) and kind in ("single_choice", "true_false"):
         for i, option in enumerate(question.get("options", [])):
             if value == chr(65 + i):
@@ -73,6 +82,37 @@ def _answer_lines(question, value):
 
 
 def _scenario_summary(question, value):
+    if question.get("case_id") in domain_player.ATELIER_CASE_IDS:
+        mode = question.get("training_mode")
+        if mode == "scenario" and not isinstance(value, dict):
+            # Abstention has no visited path. Follow one full model answer
+            # and include the context the learner did not see on that path.
+            nodes = {n["id"]: n for n in question["scenario_nodes"]}
+            current = question["scenario_start"]
+            expected = []
+            for index in range(1, len(nodes) + 1):
+                node = nodes[current]
+                best = max(node["choices"], key=lambda c: float(c["score"]))
+                expected.append(f"{index}. {node['prompt']}\n→ {best['label']}")
+                current = best["next"]
+                if current == "END":
+                    break
+            return _answer_lines(question, value), expected
+        if mode in ("multiple", "sort"):
+            nodes = question["scenario_nodes"]
+            if mode == "multiple":
+                # The second branch omits the first choice, not necessarily a correct one.
+                expected = [c["label"] for c in nodes[0]["choices"] if float(c["score"]) == 1]
+            else:
+                expected = [f"{n['prompt']} → {c['label']}" for n in nodes
+                            for c in n["choices"] if float(c["score"]) == 1]
+            if not isinstance(value, dict):
+                return _answer_lines(question, value), expected
+            history = replay_path(question, value.get("path"))["history"]
+            chosen = [step["choice"]["label"] for step in history]
+            if mode == "sort":
+                chosen = [f"{step['node']['prompt']} → {label}" for step, label in zip(history, chosen)]
+            return chosen, expected
     if not isinstance(value, dict):
         return _answer_lines(question, value), []
     path = replay_path(question, value.get("path"))

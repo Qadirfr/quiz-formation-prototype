@@ -4857,7 +4857,7 @@ Pour une image, renseigne `media_url`, puis éventuellement `media_caption` et `
             selected = saved_quizzes[selected_index]
 
             from utils.quiz_editor_ui import render_editor
-            render_editor(selected["id"], render_test_question)
+            render_editor(selected["id"], render_test_question, evaluator=evaluate_answer)
 
             col_load, col_delete = st.columns(2)
             with col_load:
@@ -6986,6 +6986,9 @@ def learner_app(account=None) -> None:
             run_attempt(active, st.session_state.active_attempt_id, learner, evaluate_answer,
                         recommendation_from_percentage, render_attempt_report)
             return
+        if player_quiz_id == domain_player.ATELIER_ID:
+            st.warning("Cette version de l’atelier ne peut pas être affichée. Préviens ton formateur.")
+            return
 
     qa_top_left, qa_top_right = st.columns([0.72, 0.28])
     with qa_top_left:
@@ -7371,6 +7374,9 @@ def learner_app(account=None) -> None:
                     loaded_quiz = load_quiz(selected["id"])
                     if loaded_quiz is None:
                         st.error("Quiz introuvable.")
+                    elif (selected["id"] == domain_player.ATELIER_ID
+                          and not domain_player.supports(loaded_quiz, selected["id"])):
+                        st.warning("L’atelier est en cours de vérification. Préviens ton formateur.")
                     elif ("pre" in account["activities"] and cdpo.is_prepared_pilot(loaded_quiz)):
                         st.session_state.cdpo_pilot_attempt = start_or_resume_learner_attempt(learner["id"], cdpo.TITLE)
                         st.rerun()

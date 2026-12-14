@@ -98,11 +98,13 @@ def _structured_key_controls(question, form_key):
     return selected if selected != key else None
 
 
-def _trainer_preview(quiz_id):
+def _trainer_preview(quiz_id, evaluator):
     """This control reads the saved quiz only when a trainer opens the rehearsal."""
     if quiz_id not in domain_player.PLAYER_IDS:
         return
 
+    if quiz_id == domain_player.ATELIER_ID:
+        st.caption("Atelier interactif · Correction après chaque cas")
     flag = "domain_full_preview_quiz"
     if st.session_state.get(flag) != quiz_id:
         st.button("Tester les 40 questions", key="domain_full_preview_open",
@@ -113,16 +115,21 @@ def _trainer_preview(quiz_id):
     quiz = database.load_quiz(quiz_id)
     if domain_player.supports(quiz, quiz_id):
         st.caption("Aperçu formateur du quiz enregistré. Tu peux parcourir les 40 questions sans créer de tentative.")
-        if domain_player.render_trainer_preview(quiz):
+        if quiz_id == domain_player.ATELIER_ID:
+            from utils import atelier_ui
+            closed = atelier_ui.render(quiz, evaluator)
+        else:
+            closed = domain_player.render_trainer_preview(quiz)
+        if closed:
             st.session_state[flag] = None
             st.rerun()
     else:
-        st.info("L’aperçu complet est disponible pour le quiz autonome du domaine 1.")
+        st.warning("L’aperçu interactif est indisponible. Vérifie la structure des 40 cas.")
 
 
-def render_editor(quiz_id, render_generic):
+def render_editor(quiz_id, render_generic, *, evaluator=None):
     """Loaded only when a trainer opens the editor for the selected history entry."""
-    _trainer_preview(quiz_id)
+    _trainer_preview(quiz_id, evaluator)
     if not st.toggle("Modifier une question", key=f"edit_quiz_{quiz_id}"):
         st.session_state.pop(_STATE, None)
         return
@@ -283,5 +290,7 @@ def render_editor(quiz_id, render_generic):
         from utils.quiz_presentation import render_question_preview
 
         st.markdown("#### Aperçu stagiaire")
-        render_question_preview(page["preview"][1], quiz=quiz, render_generic=render_generic,
-                                index=indexes.index(index) + 1, quiz_id=quiz_id)
+        if render_question_preview(page["preview"][1], quiz=quiz, render_generic=render_generic,
+                                   index=indexes.index(index) + 1, quiz_id=quiz_id, evaluator=evaluator):
+            page.pop("preview", None)
+            st.rerun()

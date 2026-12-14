@@ -173,7 +173,10 @@ def test_atelier_trainer_rehearses_same_public_questions_without_an_attempt(atel
     widget, = app.get("component_instance")
     args = json.loads(widget.proto.json_args)
     assert args["full_preview"] and args["preview"] and args["attempt_id"] == 0
-    assert args["questions"] == player.public_questions(atelier_quiz["questions"])
+    from utils import atelier_ui
+    assert widget.proto.component_name.endswith("cdpo_atelier_d1")
+    assert args["questions"] == atelier_ui.public_deck(atelier_quiz["questions"], preview=True)
+    assert not args["marks"]
 
 
 @pytest.mark.parametrize("fixture", ["domain_quiz", "atelier_quiz"])
@@ -207,7 +210,8 @@ def test_invited_learner_starts_player_and_loses_it_when_quiz_closes(fixture, mo
     next(b for b in app.button if b.label == "Démarrer ce quiz").click().run()
     assert not app.exception
     component, = app.get("component_instance")
-    assert component.proto.component_name.endswith("domain_question_player")
+    name = "cdpo_atelier_d1" if fixture == "atelier_quiz" else "domain_question_player"
+    assert component.proto.component_name.endswith(name)
     args = json.loads(component.proto.json_args)
     assert args["preview"] is False and args["attempt_id"] == app.session_state.active_attempt_id
     assert args["questions"] == player.public_questions(quiz["questions"])
@@ -386,3 +390,66 @@ def test_scenario_report_explains_only_the_visited_nodes_and_accepts_equal_score
     ui.render_answer_summary(scenario, {"user_answer_json": '"Je ne sais pas encore"', "correct_answer_json": '""'})
     ui.st.markdown.assert_called_once_with("**Ta réponse**")
     ui.st.text.assert_called_once_with("Je ne sais pas encore")
+
+
+def test_workshop_draft_preview_does_not_fall_back_to_steps(atelier_quiz, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+    from utils import database
+
+    monkeypatch.setattr(database, "load_quiz", lambda _: atelier_quiz)
+    app = AppTest.from_string("from utils.quiz_editor_ui import render_editor\n"
+                              f"render_editor({player.ATELIER_ID}, None)").run()
+    app.toggle(key=f"edit_quiz_{player.ATELIER_ID}").set_value(True).run()
+    prompt = "Situation.\n\nQuelles options ? \nSélectionne deux propositions distinctes."
+    next(t for t in app.text_area if t.label == "Énoncé").input(prompt)
+    next(b for b in app.button if b.label == "Aperçu stagiaire").click().run()
+    assert not app.exception
+    component, = app.get("component_instance")
+    args = json.loads(component.proto.json_args)
+    assert component.proto.component_name.endswith("cdpo_atelier_d1")
+    assert args["preview"] and not args["full_preview"] and args["number"] == 1
+    assert len(args["questions"]) == 40
+    first = args["questions"][0]
+    assert first["context"]["text"] == "Situation." and first["prompt"] == "Quelles options ?"
+    assert first["mode"] == "multiple" and len(first["options"]) == 4 and first["needed"] == 2
+    assert "Correction réservée" not in str(args) and not args["marks"]
+    assert atelier_quiz["questions"][0]["question"] != prompt
+
+
+def test_workshop_single_linebreak_still_separates_context(atelier_quiz):
+    q = dict(atelier_quiz["questions"][2], question="Lieu.\nSituation.\nQue choisir ?")
+    shown = player.public_questions([q])[0]
+    assert shown["prompt"] == "Que choisir ?" and shown["context"]["text"] == "Lieu.\nSituation."
+
+
+def test_workshop_locks_one_answer_before_disclosing_feedback_and_finishes_from_server(atelier_quiz):
+    from utils.atelier_ui import process, public_deck
+    questions = atelier_quiz["questions"][:2]
+    shown = public_deck(questions, preview=False)
+    assert all("objective" not in q and "source_id" not in q for q in shown)
+    state = {"marks": {}}
+    def send(action="mark", attempt=42, **fields):
+        event = {"action": action, "version": "v1", "request": "abc", "attempt_id": attempt, **fields}
+        return process(event, state, questions, shown, evaluate_scenario, version="v1", attempt_id=attempt)
+
+    for invalid in [dict(attempt_id=41), dict(version="bad"), dict(index=-1),
+                    dict(index=True), dict(answer=picked(0, 0)), dict(answer=picked(2))]:
+        with pytest.raises(ValueError):
+            send(**{"index": 0, "answer": picked(0, 2), **invalid})
+    assert not state["marks"]
+    send(index=0, answer=picked(1, 2), score=1, ok=True)
+    assert list(state["marks"]) == ["0"] and state["marks"]["0"]["score"] == .5
+    send(index=0, answer=picked(0, 2))
+    assert state["marks"]["0"]["answer"] == picked(1, 2)
+    for action in ["reset", "close_preview", "finish"]:
+        with pytest.raises(ValueError):
+            send(action)
+    send(index=1, answer={"unknown": True, "values": []})
+    saved = send("finish", answers=[picked(0, 2), picked(0, 1, 1, 0)])
+    assert saved[2] == player.UNKNOWN
+    assert evaluate_scenario(questions[0], saved[1])["score"] == .5
+    with pytest.raises(ValueError):
+        send("finish", attempt=0)
+    send("reset", attempt=0)
+    assert not state["marks"]
+    assert send("close_preview", attempt=0) is True

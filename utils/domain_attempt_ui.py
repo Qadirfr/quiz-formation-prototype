@@ -11,8 +11,13 @@ from utils.visual_hotspots import hit_zone
 
 def run_attempt(quiz, attempt_id, learner, evaluator, recommend, report):
     player_slot = st.empty()
+    workshop = quiz["questions"][0].get("case_id") in domain_player.ATELIER_CASE_IDS
     with player_slot.container():
-        answers = domain_player.render(quiz, attempt_id, learner_key=learner["id"])
+        if workshop:
+            from utils import atelier_ui
+            answers = atelier_ui.render(quiz, evaluator, attempt_id=attempt_id, learner_key=learner["id"])
+        else:
+            answers = domain_player.render(quiz, attempt_id, learner_key=learner["id"])
     if answers is None:
         return
     results = []
@@ -39,6 +44,8 @@ def run_attempt(quiz, attempt_id, learner, evaluator, recommend, report):
         return
     # Remove the pending component only after a successful submission and readback.
     player_slot.empty()
+    if workshop:
+        st.session_state.pop(atelier_ui.ATTEMPT, None)
     st.session_state.last_completed_attempt_id = attempt_id
     st.session_state.active_attempt_id = None
     st.session_state.active_quiz_for_test = None

@@ -177,6 +177,10 @@ def _split_prompt(q):
             return prompt, {"text": str(text), "title": str(context.get("title") or context.get("label") or "Lire le contexte"),
                             "collapsed": bool(context.get("collapsible", True) and not context.get("expanded"))}
     parts = re.split(r"\n[ \t]*\n+", prompt)
+    if (q.get("case_id") in ATELIER_CASE_IDS and len(parts) == 1
+            and "\n" in prompt and prompt.endswith("?")):
+        # Edits may keep only a single line break before the final question.
+        parts = prompt.rsplit("\n", 1)
     if len(parts) > 1:
         return parts[-1], {"text": "\n\n".join(parts[:-1]), "title": "Contexte du cas", "collapsed": False}
     return prompt, None
@@ -202,10 +206,12 @@ def _public_question(q):
     prompt, context = _split_prompt(q)
     # The widget already gives these instructions beside the controls.
     if mode == "multiple":
-        prompt = prompt.removesuffix(" Sélectionne deux propositions distinctes.")
+        prompt = prompt.removesuffix("Sélectionne deux propositions distinctes.").rstrip()
     elif mode == "sort":
-        prompt = prompt.removesuffix(" Une catégorie peut servir plusieurs fois.")
+        prompt = prompt.removesuffix("Une catégorie peut servir plusieurs fois.").rstrip()
     item = {"id": case_id, "mode": mode, "prompt": prompt}
+    if atelier:
+        item["difficulty"] = str(q.get("difficulty") or "")
     if context:
         item["context"] = context
     image = q.get("presentation_image")

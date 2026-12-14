@@ -79,7 +79,8 @@ def test_paper_follows_account_and_published_results_survive_closure(roster):
     assert not db.returned_papers(other)
 
 
-def test_streamlit_invite_login_and_revoke(monkeypatch, tmp_path, request):
+@pytest.fixture
+def login_app(monkeypatch, tmp_path, request):
     import streamlit as st
 
     st.cache_resource.clear()
@@ -109,7 +110,32 @@ def test_streamlit_invite_login_and_revoke(monkeypatch, tmp_path, request):
         assert not at.exception
         return at
 
-    staff = app()
+    return app
+
+
+def test_pilot_requires_an_explicit_code(login_app, monkeypatch):
+    from secrets import token_urlsafe
+
+    monkeypatch.delenv("QUIZ_LEARNER_CODE", raising=False)
+    for default in (None, ""):
+        if default is not None:
+            monkeypatch.setenv("QUIZ_LEARNER_CODE", default)
+        at = login_app()
+        assert at.text_input(key="login_learner_code") and at.text_input(key="login_trainer_password")
+        assert not any(field.label == "Code d’accès au pilote" for field in at.text_input)
+        assert not any(button.label == "Entrer dans le pilote" for button in at.button)
+
+    code = token_urlsafe()
+    monkeypatch.setenv("QUIZ_LEARNER_CODE", code)
+    at = login_app()
+    next(field for field in at.text_input if field.label == "Code d’accès au pilote").input(code)
+    next(button for button in at.button if button.label == "Entrer dans le pilote").click().run()
+    assert not at.exception and at.session_state.pilot_authenticated
+    assert at.session_state.learner["email"] == db.PILOT
+
+
+def test_streamlit_invite_login_and_revoke(login_app):
+    staff = login_app()
     staff.text_input(key="login_trainer_password").input("trainer-ui-only")
     next(b for b in staff.button if b.label == "Entrer comme formateur").click().run()
     next(r for r in staff.radio if r.label == "Espace de travail").set_value("Mes stagiaires").run()
@@ -118,7 +144,7 @@ def test_streamlit_invite_login_and_revoke(monkeypatch, tmp_path, request):
     next(b for b in staff.button if b.label == "Créer l’invitation").click().run()
     assert not staff.exception
     code = staff.code[-1].value.splitlines()[-1].split()[-1]
-    learner = app()
+    learner = login_app()
     learner.text_input(key="login_learner_email").input("aya")
     learner.text_input(key="login_learner_code").input(code)
     next(b for b in learner.button if b.label == "Entrer comme apprenant").click().run()

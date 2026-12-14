@@ -602,7 +602,7 @@ def _v23_1_init_databases_once():
 
 _v23_1_init_databases_once()
 
-LEARNER_ACCESS_CODE = get_setting("QUIZ_LEARNER_CODE", "CIVIQUE2026")
+PILOT_CODE = (get_setting("QUIZ_LEARNER_CODE") or "").strip()
 
 
 def trainer_key():
@@ -2289,6 +2289,9 @@ def render_attempt_report(attempt: Dict[str, Any], details: List[Dict[str, Any]]
                         st.text(line)
                 if snapshot.get("source_excerpt"):
                     st.caption(snapshot["source_excerpt"])
+            elif snapshot.get("domain_player"):
+                from utils.domain_attempt_ui import render_answer_summary
+                render_answer_summary(snapshot, answer)
             else:
                 st.caption(f"Réponse apprenant : {answer['user_answer_json']}")
                 st.caption(f"Correction : {answer['correct_answer_json']}")
@@ -2358,19 +2361,22 @@ def login_screen() -> None:
                 st.rerun()
             else:
                 st.error("Accès indisponible. Vérifie ton identifiant et ton code auprès du formateur.")
-        with st.expander("Accès d’essai · compte pilote", expanded=pilot_link):
-            st.caption("Compte de démonstration test-ecrit-02. Utilise le code d’accès apprenant habituel du pilote.")
-            with st.form("pilot_login", clear_on_submit=True):
-                shared = st.text_input("Code d’accès au pilote", type="password")
-                test = st.form_submit_button("Entrer dans le pilote")
-            if test:
-                if LEARNER_ACCESS_CODE and hmac.compare_digest(shared.strip().encode(), LEARNER_ACCESS_CODE.encode()):
-                    st.session_state.learner = create_or_get_learner("Pilote", enrolment.PILOT, "TEST-CDPO")
-                    st.session_state.pilot_authenticated = True
-                    st.session_state.role = "learner"
-                    st.rerun()
-                else:
-                    st.error("Code d’accès au pilote incorrect.")
+        if PILOT_CODE:
+            with st.expander("Accès d’essai · compte pilote", expanded=pilot_link):
+                st.caption("Utilise le code de démonstration fourni par le formateur.")
+                with st.form("pilot_login", clear_on_submit=True):
+                    shared = st.text_input("Code d’accès au pilote", type="password")
+                    test = st.form_submit_button("Entrer dans le pilote")
+                if test:
+                    if hmac.compare_digest(shared.strip().encode(), PILOT_CODE.encode()):
+                        st.session_state.learner = create_or_get_learner("Pilote", enrolment.PILOT, "TEST-CDPO")
+                        st.session_state.pilot_authenticated = True
+                        st.session_state.role = "learner"
+                        st.rerun()
+                    else:
+                        st.error("Code d’accès au pilote incorrect.")
+        elif pilot_link:
+            st.info("L’accès de démonstration est fermé. Utilise ton invitation personnelle.")
 
     with col_trainer:
         st.subheader("Accès formateur")
@@ -6964,6 +6970,20 @@ def learner_app(account=None) -> None:
         if st.button("Déconnexion", key="qa_v22_13_nav_logout", width="stretch"):
             logout()
 
+    if (
+        learner_page == "Passer un quiz / s’entraîner"
+        and account
+        and st.session_state.get("attempt_activity") == "quiz:4"
+        and "quiz:4" in account["activities"]
+        and st.session_state.active_attempt_id
+    ):
+        from utils import domain_player
+        active = st.session_state.active_quiz_for_test
+        if domain_player.supports(active, 4):
+            from utils.domain_attempt_ui import run_attempt
+            run_attempt(active, st.session_state.active_attempt_id, learner, evaluate_answer,
+                        recommendation_from_percentage, render_attempt_report)
+            return
 
     qa_top_left, qa_top_right = st.columns([0.72, 0.28])
     with qa_top_left:
@@ -7362,6 +7382,10 @@ def learner_app(account=None) -> None:
                         st.session_state.active_attempt_id = attempt_id
                         st.session_state.active_quiz_for_test = loaded_quiz
                         st.session_state.last_completed_attempt_id = None
+                        if selected["id"] == 4:
+                            from utils import domain_player
+                            if domain_player.supports(loaded_quiz, selected["id"]):
+                                st.rerun()
                         st.success("Quiz démarré. Réponds aux questions ci-dessous.")
 
         active_quiz = st.session_state.active_quiz_for_test
@@ -7584,7 +7608,7 @@ elif st.session_state.role == "learner":
         account = enrolment.account(identity.get("email",""), revision=st.session_state.enrol_revision)
         if not account:
             logout()
-    elif not (st.session_state.get("pilot_authenticated") and identity.get("email") == enrolment.PILOT):
+    elif not (PILOT_CODE and st.session_state.get("pilot_authenticated") and identity.get("email") == enrolment.PILOT):
         logout()
     if account:
         st.session_state.enrol_checked_at = time.monotonic()

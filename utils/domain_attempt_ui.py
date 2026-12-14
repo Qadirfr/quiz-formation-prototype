@@ -4,6 +4,7 @@ import json
 import streamlit as st
 
 from utils import domain_player
+from utils.atelier_feedback import supports_guide, teaching_sections
 from utils.interactive_scenarios import replay_path
 from utils.learner_db import get_attempt_answers, get_learner_attempt, submit_graded_attempt
 from utils.visual_hotspots import hit_zone
@@ -24,6 +25,11 @@ def run_attempt(quiz, attempt_id, learner, evaluator, recommend, report):
     for index, question in enumerate(quiz["questions"], 1):
         choice = answers[index]
         evaluation = domain_player.evaluate(question, choice, evaluator)
+        # Keep the evaluator's score. The full guide already contains the
+        # expected choices and reasons, including unselected alternatives.
+        correction = evaluation.get("correct_feedback", "")
+        if workshop and teaching_sections(question):
+            correction = question["explanation"]
         results.append({
             "question_index": index,
             "question": {**question, "domain_player": True},
@@ -32,7 +38,7 @@ def run_attempt(quiz, attempt_id, learner, evaluator, recommend, report):
             "is_correct": evaluation["is_correct"],
             "score": evaluation["score"],
             "selected_feedback": evaluation.get("selected_feedback", ""),
-            "correct_feedback": evaluation.get("correct_feedback", ""),
+            "correct_feedback": correction,
         })
     try:
         submit_graded_attempt(attempt_id, learner["id"], quiz["quiz_title"], results, recommend)
@@ -140,12 +146,19 @@ def _scenario_summary(question, value):
 
 
 def render_answer_summary(question, record):
+    if supports_guide(question) and not teaching_sections(question):
+        topic = " · ".join(str(question[k]) for k in ("domain", "subdomain") if question.get(k))
+        if topic:
+            st.caption(topic)
     selected = _read_answer(record["user_answer_json"])
     if question["type"] == "branching_scenario":
         chosen, expected = _scenario_summary(question, selected)
     else:
         chosen = _answer_lines(question, selected)
         expected = _answer_lines(question, _read_answer(record["correct_answer_json"]))
+    # Avoid duplicating the expected answer in the summary and the guide.
+    if teaching_sections(question) and record.get("correct_feedback") == question["explanation"]:
+        expected = []
     for title, lines in (("Ta réponse", chosen), ("Réponse attendue", expected)):
         if any(line.strip() for line in lines):
             st.markdown(f"**{title}**")

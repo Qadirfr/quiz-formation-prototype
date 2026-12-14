@@ -294,6 +294,20 @@ function correction(q, mark) {
   box.id = "answer";
   box.tabIndex = -1;
   box.append(el("h2", "", mark.heading));
+  if (mark.sections?.length) {
+    box.append(el("b", "", "Ta réponse"));
+    for (const value of mark.given) box.append(rich(el("p"), value));
+    const sections = [...mark.sections];
+    if (mark.remediation) sections.push({title: "Pour progresser", body: mark.remediation});
+    for (const {title, body} of sections) {
+      const row = el("div", "teaching");
+      row.append(el("h3", "", title));
+      for (const line of body.split("\n")) row.append(rich(el("p"), line));
+      box.append(row);
+    }
+    paper.append(box);
+    return;
+  }
   const options = ["single", "multiple"].includes(q.mode);
   const items = el(options ? "ul" : "ol");
   for (const [i, line] of mark.lines.entries()) {
@@ -306,6 +320,9 @@ function correction(q, mark) {
   }
   if (items.childElementCount) box.append(items);
   if (mark.explanation) box.append(rich(el("p"), mark.explanation));
+  if (mark.context_label) {
+    box.append(el("h3", "", "Domaine et compétence"), rich(el("p"), mark.context_label));
+  }
   if (mark.remediation) box.append(rich(el("small"), mark.remediation));
   paper.append(box);
 }

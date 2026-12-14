@@ -37,8 +37,8 @@ a{color:var(--g)}
 .tag{color:var(--g);font-size:13px;letter-spacing:1px;font-weight:bold;text-transform:uppercase}
 .context{border-left:3px solid #56b79b;margin:18px 0 14px;padding:12px 16px;background:#f2f8f6}
 .opt{display:flex;width:100%;gap:13px;align-items:center;margin:9px 0;padding:13px 15px}
-.opt span{display:inline-grid;place-items:center;min-width:26px;height:26px;border-radius:50%;font-weight:bold;font-size:13px;background:#e8eef2}
-.on span{background:var(--g);color:white}
+.opt > span:not(.wording){display:inline-grid;place-items:center;min-width:26px;height:26px;border-radius:50%;font-weight:bold;font-size:13px;background:#e8eef2}
+.opt.on > span:not(.wording){background:var(--g);color:white}
 .actions{margin-top:22px;border-top:1px solid #dfe6e9;padding-top:16px}
 .row{display:block;margin:10px 0;padding:12px 14px;border-radius:10px;background:#f5f7fa}
 .row button{margin:9px 6px 0 0;font-size:14px}
@@ -88,7 +88,24 @@ article{padding:18px}
 body { overflow-wrap: anywhere; }
 button, select { touch-action: manipulation; }
 button.opt { min-width: 0; }
-.opt > span:first-child { flex: 0 0 26px; }
+.opt > span:not(.wording) { flex: 0 0 26px; }
+.multiple .opt {
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.multiple .opt:has(:disabled) { cursor: default; }
+.multiple .opt:hover:has(:enabled), .multiple .opt.on {
+  border-color: var(--g);
+  background: #e8f7f1;
+  color: #035b50;
+}
+.multiple .opt.on { box-shadow: inset 0 0 0 1px var(--g); }
+.multiple input { accent-color: var(--g); flex: 0 0 19px; width: 19px; height: 19px; margin: 0; cursor: inherit; }
+.multiple label:focus-within { outline: 3px solid #e6ac37; outline-offset: 2px; }
+.multiple input:focus-visible { outline: none; }
 .opt > .wording { min-width: 0; }
 .opt .wording, .row, h1, .context, .answer li { white-space: pre-line; }
 .row select { min-width: 0; text-overflow: ellipsis; }

@@ -1,4 +1,4 @@
-"""Submit the Domaine 1 player through the existing learner records and reports."""
+"""Submit a validated training deck through the existing learner records and reports."""
 import json
 
 import streamlit as st
@@ -11,7 +11,7 @@ from utils.visual_hotspots import hit_zone
 
 def run_attempt(quiz, attempt_id, learner, evaluator, recommend, report):
     player_slot = st.empty()
-    workshop = quiz["questions"][0].get("case_id") in domain_player.ATELIER_CASE_IDS
+    workshop = domain_player.reader(quiz) == "atelier"
     with player_slot.container():
         if workshop:
             from utils import atelier_ui
@@ -64,7 +64,7 @@ def _read_answer(value):
 
 def _answer_lines(question, value):
     kind = question["type"]
-    if kind == "fill_blank" and question.get("case_id") in domain_player.ATELIER_CASE_IDS:
+    if kind == "fill_blank" and domain_player.workshop_mode(question) == "fill":
         if isinstance(value, dict):
             return [f"[{i}] {value.get(str(i), '')}" for i in range(1, len(value) + 1)]
         if isinstance(value, list):
@@ -89,8 +89,14 @@ def _answer_lines(question, value):
 
 
 def _scenario_summary(question, value):
-    if question.get("case_id") in domain_player.ATELIER_CASE_IDS:
-        mode = question.get("training_mode")
+    mode = domain_player.workshop_mode(question)
+    # A legacy domain snapshot also carries a complete marking graph. Show
+    # a model answer on abstention without consulting or regrading today's quiz.
+    if (not question.get("training_mode") and question.get("domain_player")
+            and question.get("type") == "branching_scenario" and value == domain_player.UNKNOWN
+            and domain_player.can_show_question(question)):
+        mode = "scenario"
+    if mode:
         if mode == "scenario" and not isinstance(value, dict):
             # Abstention has no visited path. Follow one full model answer
             # and include the context the learner did not see on that path.

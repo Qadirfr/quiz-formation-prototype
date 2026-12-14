@@ -5,6 +5,7 @@ Only the final learner submission uses the existing, idempotent attempt writer.
 """
 from hashlib import sha256
 import json
+import re
 from pathlib import Path
 from secrets import token_hex
 
@@ -19,6 +20,52 @@ WIDGET = Path(__file__).with_name("atelier_widget")
 ATTEMPT = "_atelier_attempt"
 REHEARSAL = "_atelier_rehearsal"
 QUESTION = "_atelier_question"
+
+
+# Original chapter titles describe the 40-case Domaine 1 sequence only.
+_D1_CHAPTERS = (
+    "Délimiter le traitement et les données utiles",
+    "Choisir et justifier une base légale",
+    "Contrôler les usages et les preuves",
+    "Répondre aux personnes et vérifier les décisions",
+)
+
+
+def workshop_layout(quiz):
+    """Use one public outline for navigation and reporting, regardless of record IDs."""
+    questions = quiz["questions"]
+    title = str(quiz.get("quiz_title") or "").strip()
+    domains = {q["domain"].strip() for q in questions
+               if isinstance(q.get("domain"), str) and q["domain"].strip()}
+    question_domain = next(iter(domains)) if len(domains) == 1 else ""
+    # A copied workshop may have a new quiz title but still retain the source
+    # domain on its questions. Prefer explicit quiz-level metadata in that case.
+    pattern = re.compile(r"\b(?:domaine|d)\s*0*(\d+)\b", re.IGNORECASE)
+    domain, heading = "CDPO", title or question_domain or "CDPO"
+    for label in (str(quiz.get("domain") or ""), title, question_domain):
+        match = pattern.search(label)
+        if not match:
+            continue
+        domain = f"Domaine {match[1]}"
+        source = pattern.search(question_domain)
+        if source and source[1] == match[1]:
+            label, match = question_domain, source
+        topic = label[match.end():].strip(" ·•—–-:|/")
+        topic = re.split(r"\s*[—–·|]\s*atelier\b", topic, maxsplit=1, flags=re.IGNORECASE)[0]
+        heading = "CDPO   /   " + domain + ("   •   " + topic if topic else "")
+        break
+
+    # No inferred subject labels for mixed sections or unfamiliar decks.
+    n = len(questions)
+    original = domain == "Domaine 1" and n == 40 and len(domains) <= 1
+    chapters = []
+    for start in range(0, n, 10):
+        end = min(start + 10, n)
+        caption = f"Cas {start + 1} à {end}" if end > start + 1 else f"Cas {end}"
+        if original:
+            caption = _D1_CHAPTERS[start // 10]
+        chapters.append({"title": caption, "start": start, "end": end})
+    return {"heading": heading, "domain": domain, "chapters": chapters}
 
 
 def public_deck(questions, preview):
@@ -71,15 +118,16 @@ def process(event, state, questions, shown, evaluator, *, version, attempt_id):
 
 
 def render(quiz, evaluator, *, attempt_id=0, learner_key=None, index=None):
-    """A preview opens at an optional draft, in the same 40-case layout."""
+    """A preview opens at an optional draft, in the same workshop layout."""
     preview = attempt_id == 0
     key = (QUESTION if index is not None else REHEARSAL) if preview else ATTEMPT
     questions = quiz["questions"]
     shown = public_deck(questions, preview)
+    layout = workshop_layout(quiz)
     version = player.question_version(shown)
     # A change to a marking key in an editor draft invalidates its old feedback,
     # even if no visible prompt changed. The private digest stays on the server.
-    identity = (attempt_id, learner_key, index, version,
+    identity = (attempt_id, learner_key, index, version, layout,
                 sha256(json.dumps(questions, ensure_ascii=False, sort_keys=True).encode()).digest() if preview else None)
     if st.session_state.get(key, {}).get("identity") != identity:
         st.session_state[key] = dict(identity=identity, marks={}, scope=token_hex(12), request="", error="")
@@ -107,7 +155,7 @@ def render(quiz, evaluator, *, attempt_id=0, learner_key=None, index=None):
     offset = "" if preview else ".stMain .block-container {padding-top: 4.25rem !important;}"
     st.html("<style>[data-testid='stMain'] {scroll-padding-top: 4.25rem;}" + offset + "</style>")
     component = components.declare_component("cdpo_atelier_d1", path=str(WIDGET))
-    component(questions=shown, preview=preview, full_preview=preview and index is None,
+    component(questions=shown, layout=layout, preview=preview, full_preview=preview and index is None,
               number=1 if index is None else index + 1, title=quiz.get("quiz_title", ""),
               marks=state["marks"], version=version, attempt_id=attempt_id, scope=state["scope"],
               request=state["request"], error=state["error"], key=widget_key, default=None)

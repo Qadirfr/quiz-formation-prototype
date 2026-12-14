@@ -440,7 +440,7 @@ function questionScreen() {
   const answer = state.answers[i];
   const number = singlePreview() ? args.number || i + 1 : i + 1;
   const header = element("header");
-  header.append(element("strong", "", args.title || "CDPO · Domaine 1"), element("span", "",
+  header.append(element("strong", "", args.title || "CDPO"), element("span", "",
     "Question " + number + (singlePreview() ? "" : " sur " + questions.length)));
   header.tabIndex = -1;
   header.dataset.heading = "";
@@ -500,7 +500,7 @@ function questionScreen() {
 
 function reviewScreen() {
   const card = element("section", "card");
-  card.append(element("p", "eyebrow", args.title || "CDPO · Domaine 1"));
+  card.append(element("p", "eyebrow", args.title || "CDPO"));
   const heading = element("h1", "", "Relire mes réponses");
   heading.tabIndex = -1;
   heading.dataset.heading = "";

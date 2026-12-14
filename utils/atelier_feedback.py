@@ -96,6 +96,47 @@ def _image(q, answer):
     return lines
 
 
+def teaching_sections(question):
+    """Recognize the authored D1 correction in the existing explanation field."""
+    if question.get("case_id") not in domain_player.ATELIER_CASE_IDS:
+        return []
+    blocks = str(question.get("explanation") or "").strip().split("\n\n")
+    sections = []
+    for block in blocks:
+        heading, _, body = block.partition("\n")
+        if not (heading.startswith("**") and heading.endswith("**") and body.strip()):
+            return []
+        sections.append({"title": heading[2:-2], "body": body})
+    required = {"Raisonnement", "Domaine d’évaluation", "Références et portée",
+                "À retenir pour l’examen", "Point de vigilance du DPO"}
+    if not required.issubset({section["title"] for section in sections}):
+        return []
+    return sections
+
+
+def _given(q, answer, skipped):
+    """Summarize only the validated submission, using the visible choice labels."""
+    if skipped:
+        return [domain_player.UNKNOWN]
+    mode = q["training_mode"]
+    if mode in ("multiple", "sort", "scenario"):
+        steps = replay_path(q, answer.get("path"))["history"]
+        if mode == "sort":
+            return [f"{step['node']['prompt']} → {step['choice']['label']}" for step in steps]
+        return [step["choice"]["label"] for step in steps]
+    if mode == "single":
+        return [dict(domain_player._choices(q)).get(answer, domain_player.UNKNOWN)]
+    if mode == "image":
+        return [(hit_zone(point, q["hotspots"]) or {}).get("label", "Hors zone")
+                for point in answer["points"]]
+    if mode == "order":
+        texts = dict(domain_player._order(q))
+        return [f"{i}. {texts[key]}" for i, key in enumerate(answer, 1)]
+    if mode == "match":
+        return [f"{pair['left']} → {answer.get(pair['left'], '')}" for pair in q["pairs"]]
+    return [f"[{i}] {answer.get(str(i), '')}" for i in range(1, len(q["correct_answers"]) + 1)]
+
+
 def feedback(question, shown, answer, evaluation):
     """Return one correction; never expose another case or a scoring graph."""
     mode = shown["mode"]
@@ -122,9 +163,19 @@ def feedback(question, shown, answer, evaluation):
         heading = f"Partiellement correct · {round(score * total)} / {total}"
     else:
         heading = "À revoir"
-    return {
+    mark = {
         "ok": ok, "score": score, "heading": heading, "lines": lines,
         "explanation": str(question.get("explanation") or ""),
         "remediation": str(question.get("remediation") or ""),
         "objective": str(question.get("learning_objective") or ""),
     }
+
+    if question.get("case_id") in domain_player.ATELIER_CASE_IDS:
+        sections = teaching_sections(question)
+        if sections:
+            mark["sections"] = sections
+            mark["given"] = _given(question, answer, skipped)
+        else:
+            mark["context_label"] = " · ".join(str(question[k]) for k in
+                ("domain", "subdomain", "competency") if question.get(k))
+    return mark

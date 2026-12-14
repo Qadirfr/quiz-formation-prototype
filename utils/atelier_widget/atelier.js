@@ -491,6 +491,22 @@ function submit(action, data = {}) {
   }, 20000);
 }
 
+// A correction can double the height of the embedded page. Wait for
+// Streamlit to resize the iframe before scrolling its parent to the answer.
+function revealCorrection(answer) {
+  function reveal() {
+    window.removeEventListener("resize", reveal);
+    clearTimeout(fallback);
+    requestAnimationFrame(() => {
+      if (!answer?.isConnected) return;
+      answer.focus({preventScroll: true});
+      answer.scrollIntoView({block: "start"});
+    });
+  }
+  const fallback = setTimeout(reveal, 350);
+  window.addEventListener("resize", reveal, {once: true});
+}
+
 window.addEventListener("message", event => {
   if (event.source !== window.parent || event.data?.type !== "streamlit:render") return;
   parentOrigin = event.origin;
@@ -521,9 +537,7 @@ window.addEventListener("message", event => {
   }
   render();
   if (action === "mark" && marks[index]) {
-    const answer = document.getElementById("answer");
-    answer?.focus({preventScroll: true});
-    answer?.scrollIntoView({block: "start"});
+    revealCorrection(document.getElementById("answer"));
   }
 });
 new ResizeObserver(() => {

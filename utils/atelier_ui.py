@@ -102,6 +102,10 @@ def render(quiz, evaluator, *, attempt_id=0, learner_key=None, index=None):
                 return result
         request = event.get("request")
         state["request"] = request if isinstance(request, str) and len(request) <= 100 else ""
+    # Streamlit has a fixed toolbar. Leave room both on entry and when the
+    # embedded view scrolls to the next case or its feedback.
+    offset = "" if preview else ".stMain .block-container {padding-top: 4.25rem !important;}"
+    st.html("<style>[data-testid='stMain'] {scroll-padding-top: 4.25rem;}" + offset + "</style>")
     component = components.declare_component("cdpo_atelier_d1", path=str(WIDGET))
     component(questions=shown, preview=preview, full_preview=preview and index is None,
               number=1 if index is None else index + 1, title=quiz.get("quiz_title", ""),

@@ -124,6 +124,10 @@ def _trainer_preview(quiz_id, evaluator):
         return
     if info["mode"] == "atelier":
         st.caption("Atelier interactif · Correction après chaque cas")
+        if not active and st.session_state.get(f"edit_quiz_{quiz_id}"):
+            st.caption("Enregistre tes modifications avant de changer de question ou de fermer l’éditeur "
+                       "pour tester l’atelier complet.")
+            return
     if not active:
         label = f"Tester les {info['count']} questions" if info["count"] > 1 else "Tester la question"
         st.button(label, key="domain_full_preview_open",
@@ -139,12 +143,48 @@ def _trainer_preview(quiz_id, evaluator):
         closed = domain_player.render_trainer_preview(info["quiz"])
     if closed:
         st.session_state[flag] = None
+        if info["mode"] == "atelier" and isinstance(closed, dict) and "edit_index" in closed:
+            # Start on precisely the copy seen by the trainer. The database
+            # compares this snapshot with the locked row before any update.
+            st.session_state[_STATE] = dict(quiz_id=quiz_id, quiz=info["quiz"], revision=0)
+            st.session_state[f"edit_quiz_{quiz_id}"] = True
+            st.session_state[f"edit_question_{quiz_id}"] = closed["edit_index"]
         st.rerun()
+    return info["mode"] == "atelier"
+
+
+def _workshop_confirmation(page, index, presentation, draft, form_key, show_preview):
+    """Only an explicit trainer action on the unchanged preview can save."""
+    from utils.atelier_sections import parse_sections
+
+    if page["preview"] != (index, draft):
+        page.pop("preview")
+        st.warning("Le brouillon a changé. Affiche de nouveau l’aperçu avant d’enregistrer.")
+        return False
+    if not page.get("hide_preview") and show_preview():
+        page["hide_preview"] = True
+        st.rerun()
+    reviewed = True
+    original = page["quiz"]["questions"][index]
+    explanation = original.get("explanation") or ""
+    # update_responses has changed the response data, but the trainer has
+    # not revised the detailed correction which can repeat choices verbatim.
+    if (draft != presentation and explanation.strip() == (draft.get("explanation") or "").strip()
+            and parse_sections(explanation)):
+        st.warning("Les réponses ont changé, mais pas le corrigé détaillé. Vérifie les libellés, "
+                   "les bonnes réponses et les justifications avant d’enregistrer.")
+        reviewed = st.checkbox("J’ai vérifié la cohérence du corrigé avec les réponses.",
+                               key=f"{form_key}_review_{page['review_number']}")
+    st.caption("Seul ce quiz sera modifié, pour les prochaines tentatives. La banque reste inchangée.")
+    save = st.button("Valider et enregistrer", type="primary", key=form_key + "_save",
+                     disabled=not reviewed)
+    return save and reviewed
 
 
 def render_editor(quiz_id, render_generic, *, evaluator=None):
     """Loaded only when a trainer opens the editor for the selected history entry."""
-    _trainer_preview(quiz_id, evaluator)
+    if _trainer_preview(quiz_id, evaluator):
+        return
     if not st.toggle("Modifier une question", key=f"edit_quiz_{quiz_id}"):
         st.session_state.pop(_STATE, None)
         return
@@ -178,13 +218,16 @@ def render_editor(quiz_id, render_generic, *, evaluator=None):
         st.success("Modification enregistrée pour les prochaines tentatives.")
 
     mode = domain_player.reader(quiz)
+    workshop = mode == "atelier"
+    if workshop and page.get("preview", (index,))[0] != index:
+        page.pop("preview")
     flat = (not is_pilot and question.get("training_mode") in ("multiple", "sort"))
     if flat and mode == "invalid":
         st.error("La structure de l’atelier ne permet pas de modifier ce corrigé en toute sécurité.")
         return
-    flat = flat and mode == "atelier"
+    flat = flat and workshop
     # Outside st.form, the checkbox count and renamed categories update live.
-    with st.container(border=True) if flat else st.form(form_key):
+    with st.container(border=True) if workshop else st.form(form_key):
         prompt = st.text_area("Énoncé", value=question.get("question") or "",
                               height=160, key=form_key + "_prompt")
         display = render_display_controls(question, form_key + "_display") if is_pilot else None
@@ -248,7 +291,11 @@ def render_editor(quiz_id, render_generic, *, evaluator=None):
             answer_indices = render_generic_mark(question, form_key)
         additions = [] if flat else addition_controls(question, form_key, pilot=is_pilot)
         explanation = st.text_area("Explication du corrigé", value=question.get("explanation") or "",
+                                   height=260 if workshop else None,
                                    key=form_key + "_explanation")
+        if workshop:
+            remediation = st.text_area("Pour progresser", value=question.get("remediation") or "",
+                                       key=form_key + "_remediation")
         image = question.get("presentation_image") or {}
         with st.expander("Illustration d’accompagnement", expanded=bool(image)):
             if question.get("type") == "image_hotspots":
@@ -258,16 +305,28 @@ def render_editor(quiz_id, render_generic, *, evaluator=None):
             caption = st.text_input("Légende", value=image.get("caption", ""), key=form_key + "_caption")
             alt = st.text_input("Texte alternatif", value=image.get("alt", ""), key=form_key + "_alt")
             remove = bool(image) and st.checkbox("Retirer l’illustration", key=form_key + "_remove")
-        preview_col, save_col = st.columns(2)
-        submit = st.button if flat else st.form_submit_button
-        with preview_col:
-            preview = submit("Aperçu stagiaire")
-        with save_col:
-            save = submit("Enregistrer pour les prochaines tentatives", type="primary")
+        if workshop:
+            preview = st.button("Aperçu stagiaire", key=form_key + "_preview")
+            save = False
+        else:
+            preview_col, save_col = st.columns(2)
+            with preview_col:
+                preview = st.form_submit_button("Aperçu stagiaire")
+            with save_col:
+                save = st.form_submit_button("Enregistrer pour les prochaines tentatives", type="primary")
 
-    if preview or save:
+    def show_preview():
+        from utils.quiz_presentation import render_question_preview
+
+        st.markdown("#### Aperçu stagiaire")
+        return render_question_preview(page["preview"][1], quiz=quiz, render_generic=render_generic,
+                                       index=indexes.index(index) + 1, quiz_id=quiz_id, evaluator=evaluator)
+
+    if preview or save or (workshop and page.get("preview")):
         try:
             presentation = _draft(question, prompt, explanation, upload, remove, caption, alt, is_pilot)
+            if workshop and remediation != (question.get("remediation") or ""):
+                presentation["remediation"] = remediation
             if display is not None:
                 layout = normalized_display(display, strict=True)
                 if layout != normalized_display(question.get("display")):
@@ -279,12 +338,17 @@ def render_editor(quiz_id, render_generic, *, evaluator=None):
                 presentation = with_generic_context(presentation, context_edits)
             changes = dict(labels=edited_labels if labels else None, response_edits=response_edits,
                            answer_indices=answer_indices, feedback_edits=feedback_edits, additions=additions)
-            draft = update_responses(presentation, pilot=is_pilot, atelier=mode == "atelier", **changes)
+            draft = update_responses(presentation, pilot=is_pilot, atelier=workshop, **changes)
             if preview:
                 page["preview"] = index, draft
-            elif draft == question:
+                if workshop:
+                    page["review_number"] = page.get("review_number", 0) + 1
+                    page.pop("hide_preview", None)
+            if workshop:
+                save = _workshop_confirmation(page, index, presentation, draft, form_key, show_preview)
+            if save and draft == question:
                 st.info("La version enregistrée contient déjà ces modifications.")
-            elif database.save_question_presentation(
+            elif save and database.save_question_presentation(
                 quiz_id, index, question, presentation, context_edits=context_edits, **changes
             ):
                 page["revision"] += 1
@@ -294,7 +358,7 @@ def render_editor(quiz_id, render_generic, *, evaluator=None):
                 page.pop("conflict", None)
                 page.pop("preview", None)
                 st.rerun()
-            else:
+            elif save:
                 page["conflict"] = index
         except ValueError as exc:
             st.error(str(exc))
@@ -314,11 +378,7 @@ def render_editor(quiz_id, render_generic, *, evaluator=None):
                 st.session_state.pop(_STATE, None)
             st.rerun()
 
-    if page.get("preview") and page["preview"][0] == index:
-        from utils.quiz_presentation import render_question_preview
-
-        st.markdown("#### Aperçu stagiaire")
-        if render_question_preview(page["preview"][1], quiz=quiz, render_generic=render_generic,
-                                   index=indexes.index(index) + 1, quiz_id=quiz_id, evaluator=evaluator):
+    if not workshop and page.get("preview") and page["preview"][0] == index:
+        if show_preview():
             page.pop("preview", None)
             st.rerun()

@@ -295,6 +295,11 @@ def save_question_presentation(
                 raise ValueError("Renseigne le contexte du pré-assessment dans les réglages d’affichage.")
             presentation = with_generic_context(presentation, context_edits)
         mode = reader(quiz)
+        if (mode == "atelier" and "remediation" in updated_question
+                and updated_question["remediation"] != current.get("remediation")):
+            if not isinstance(updated_question["remediation"], str):
+                raise ValueError("Vérifie le texte de la rubrique « Pour progresser ».")
+            presentation["remediation"] = updated_question["remediation"]
         if mode == "invalid" and current.get("training_mode") in ("multiple", "sort"):
             raise ValueError("L’atelier est incomplet. Vérifie les modalités avant d’enregistrer le corrigé.")
         draft = update_responses(

@@ -4,7 +4,7 @@ import json
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from utils import database as db, domain_player as player
+from utils import atelier_ui, database as db, domain_player as player
 
 
 @pytest.fixture
@@ -39,7 +39,7 @@ def workshop(tmp_path, monkeypatch):
 
 def _editor(quiz_id):
     app = AppTest.from_string("from utils.quiz_editor_ui import render_editor\n"
-                              f"render_editor({quiz_id}, None)")
+                              f"render_editor({quiz_id}, None, evaluator=lambda q, a: dict())")
     app.secrets = {}
     app.run()
     assert any(b.label == "Tester les 2 questions" for b in app.button)
@@ -60,7 +60,7 @@ def test_multiple_live_count_consistent_branches_and_private_preview(workshop):
     assert not app.number_input
     app.checkbox(key=prefix + "_correct_0").uncheck().run()
     assert any("1 / 2" in c.value for c in app.caption)
-    _click(app, "Enregistrer pour les prochaines tentatives")
+    _click(app, "Aperçu stagiaire")
     assert app.error and db.load_quiz(quiz_id) == original
     app.checkbox(key=prefix + "_correct_1").check()
     app.text_area(key=prefix + "_flat_option_1").input("Option corrigée")
@@ -71,7 +71,7 @@ def test_multiple_live_count_consistent_branches_and_private_preview(workshop):
     draft = json.loads(widget.proto.json_args)["questions"][0]
     assert draft["options"][1] == "Option corrigée" and draft["mode"] == "multiple"
     assert "Nouveau motif" not in repr(draft)
-    _click(app, "Enregistrer pour les prochaines tentatives")
+    _click(app, "Valider et enregistrer")
     saved = db.load_quiz(quiz_id)
     assert player.reader(saved) == "atelier" and saved["questions"][1] == original["questions"][1]
     for node in saved["questions"][0]["scenario_nodes"]:
@@ -92,7 +92,8 @@ def test_sort_shows_all_categories_for_every_card_and_can_reuse_one(workshop):
     app.text_area(key=prefix + "_flat_option_0").input("Catégorie modifiée").run()
     app.text_area(key=prefix + "_flat_card_1").input("Carte révisée")
     app.radio(key=prefix + "_category_1").set_value(0)
-    _click(app, "Enregistrer pour les prochaines tentatives")
+    _click(app, "Aperçu stagiaire")
+    _click(app, "Valider et enregistrer")
     assert not app.error
     quiz = db.load_quiz(quiz_id)
     assert player.reader(quiz) == "atelier" and quiz["questions"][0] == original["questions"][0]
@@ -132,8 +133,93 @@ def test_choice_editor_letters_match_learner_without_moving_the_abstention(works
     assert app.text_area(key=prefix + "_feedback_2").label == "Explication du choix B"
     answers.set_value(1)
     app.text_area(key=prefix + "_feedback_2").input("Nouveau")
-    _click(app, "Enregistrer pour les prochaines tentatives")
+    if declared:
+        _click(app, "Aperçu stagiaire")
+        _click(app, "Valider et enregistrer")
+    else:
+        _click(app, "Enregistrer pour les prochaines tentatives")
     saved = db.load_quiz(quiz_id)["questions"][0]
     assert saved["options"] == q["options"]
     assert saved["correct_answer"] == "C"
     assert saved["feedbacks"] == {"A": "Sans réponse", "B": "Premier", "C": "Nouveau"}
+
+
+def test_only_full_trainer_preview_can_request_the_editor(workshop):
+    _, quiz = workshop
+    event = dict(action="edit_question", index=1, request="edit", version="a", attempt_id=0)
+
+    def process(attempt_id=0, full=True, **extra):
+        return atelier_ui.process({**event, "attempt_id": attempt_id, **extra}, {"marks": {}},
+                                  quiz["questions"], [], None, version="a", attempt_id=attempt_id,
+                                  full_preview=full)
+
+    assert process() == {"edit_index": 1}
+    for fields in (dict(attempt_id=1), dict(full=False), dict(index=True), dict(index=2), dict(index=-1)):
+        with pytest.raises(ValueError):
+            process(**fields)
+
+
+def _widget_action(app, state_key, action, index, **data):
+    widget, = app.get("component_instance")
+    args = json.loads(widget.proto.json_args)
+    app.session_state[state_key]["pending"] = {
+        "version": args["version"], "attempt_id": args["attempt_id"], "request": action,
+        "action": action, "index": index, **data,
+    }
+    app.run()
+    assert not app.exception
+
+
+def test_edit_from_rehearsal_opens_selected_question_without_writing(workshop):
+    quiz_id, original = workshop
+    app = AppTest.from_string("from utils.quiz_editor_ui import render_editor\n"
+                              f"render_editor({quiz_id}, None)")
+    app.secrets = {}
+    app.run()
+    _click(app, "Tester les 2 questions")
+    _widget_action(app, atelier_ui.REHEARSAL, "edit_question", 1)
+    assert app.toggle(key=f"edit_quiz_{quiz_id}").value
+    assert app.selectbox(key=f"edit_question_{quiz_id}").value == 1
+    assert app.text_area(key=f"question_form_{quiz_id}_1_0_prompt").value == "Question sort"
+    assert db.load_quiz(quiz_id) == original
+
+
+def test_only_unchanged_preview_can_save_full_text_and_remediation(workshop):
+    quiz_id, original = workshop
+    app = _editor(quiz_id)
+    prefix = f"question_form_{quiz_id}_0_0"
+    assert not any(b.label == "Valider et enregistrer" for b in app.button)
+    app.text_area(key=prefix + "_explanation").input("Une explication.\n\nLa suite.")
+    _click(app, "Aperçu stagiaire")
+    assert db.load_quiz(quiz_id) == original
+    _widget_action(app, atelier_ui.QUESTION, "mark", 0, answer={"unknown": True, "values": []})
+    assert app.session_state[atelier_ui.QUESTION]["marks"]["0"]["heading"] == "À découvrir"
+    assert db.load_quiz(quiz_id) == original
+    app.text_area(key=prefix + "_remediation").input("Un conseil.")
+    _click(app, "Valider et enregistrer")
+    assert db.load_quiz(quiz_id) == original
+    assert not any(b.label == "Valider et enregistrer" for b in app.button)
+    _click(app, "Aperçu stagiaire")
+    _widget_action(app, atelier_ui.QUESTION, "close_preview", 0)
+    _click(app, "Valider et enregistrer")
+    original["questions"][0].update(explanation="Une explication.\n\nLa suite.", remediation="Un conseil.")
+    assert db.load_quiz(quiz_id) == original
+
+
+def test_unchanged_detailed_correction_after_response_edit_needs_review(workshop):
+    _, original = workshop
+    explanation = "**Réponses attendues**\nA et C.\n\n**Raisonnement**\nMotif.\n\n**Domaine d’évaluation**\nD2."
+    original["questions"][0].update(explanation=explanation)
+    quiz_id = db.save_quiz(original)
+    app = _editor(quiz_id)
+    prefix = f"question_form_{quiz_id}_0_0"
+    app.text_area(key=prefix + "_flat_option_1").input("Un libellé révisé")
+    _click(app, "Aperçu stagiaire")
+    assert app.button(key=prefix + "_save").disabled
+    assert db.load_quiz(quiz_id) == original
+    app.checkbox(key=prefix + "_review_1").check().run()
+    assert not app.button(key=prefix + "_save").disabled
+    _click(app, "Valider et enregistrer")
+    saved = db.load_quiz(quiz_id)["questions"][0]
+    assert saved["explanation"] == explanation
+    assert saved["scenario_nodes"][0]["choices"][1]["label"] == "Un libellé révisé"

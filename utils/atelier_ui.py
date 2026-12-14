@@ -84,7 +84,7 @@ def _validate_event(event, version, attempt_id):
             and isinstance(event.get("request"), str) and 0 < len(event["request"]) <= 100)
 
 
-def process(event, state, questions, shown, evaluator, *, version, attempt_id):
+def process(event, state, questions, shown, evaluator, *, version, attempt_id, full_preview=False):
     """Apply one action. Always grade the locked server copy, never client feedback."""
     if not _validate_event(event, version, attempt_id):
         raise ValueError("L’atelier a changé. Rouvre la version actuelle.")
@@ -101,7 +101,13 @@ def process(event, state, questions, shown, evaluator, *, version, attempt_id):
         return {i + 1: player._decode(q, view, marks[str(i)]["answer"])
                 for i, (q, view) in enumerate(zip(questions, shown))}
     i = event.get("index")
-    if action != "mark" or type(i) is not int or not 0 <= i < len(questions):
+    if type(i) is not int or not 0 <= i < len(questions):
+        raise ValueError("Sélectionne un cas de cet atelier.")
+    # Only the trainer's saved rehearsal can request navigation to the
+    # editor. The server supplies the question and never accepts a draft here.
+    if action == "edit_question" and attempt_id == 0 and full_preview:
+        return {"edit_index": i}
+    if action != "mark":
         raise ValueError("Sélectionne un cas de cet atelier.")
     if str(i) in marks:
         # A retry cannot change an answer once its explanation has been shown.
@@ -120,6 +126,7 @@ def process(event, state, questions, shown, evaluator, *, version, attempt_id):
 def render(quiz, evaluator, *, attempt_id=0, learner_key=None, index=None):
     """A preview opens at an optional draft, in the same workshop layout."""
     preview = attempt_id == 0
+    full_preview = preview and index is None
     key = (QUESTION if index is not None else REHEARSAL) if preview else ATTEMPT
     questions = quiz["questions"]
     shown = public_deck(questions, preview)
@@ -136,7 +143,8 @@ def render(quiz, evaluator, *, attempt_id=0, learner_key=None, index=None):
     event = state.get("pending") or st.session_state.get(widget_key)
     if event and isinstance(event, dict) and event.get("request") != state["request"]:
         try:
-            result = process(event, state, questions, shown, evaluator, version=version, attempt_id=attempt_id)
+            result = process(event, state, questions, shown, evaluator, version=version, attempt_id=attempt_id,
+                             full_preview=full_preview)
         except (ValueError, KeyError, TypeError, IndexError):
             state["error"] = "La réponse n’a pas été validée. Vérifie tes choix et réessaie."
         else:
@@ -155,7 +163,7 @@ def render(quiz, evaluator, *, attempt_id=0, learner_key=None, index=None):
     offset = "" if preview else ".stMain .block-container {padding-top: 4.25rem !important;}"
     st.html("<style>[data-testid='stMain'] {scroll-padding-top: 4.25rem;}" + offset + "</style>")
     component = components.declare_component("cdpo_atelier_d1", path=str(WIDGET))
-    component(questions=shown, layout=layout, preview=preview, full_preview=preview and index is None,
+    component(questions=shown, layout=layout, preview=preview, full_preview=full_preview,
               number=1 if index is None else index + 1, title=quiz.get("quiz_title", ""),
               marks=state["marks"], version=version, attempt_id=attempt_id, scope=state["scope"],
               request=state["request"], error=state["error"], key=widget_key, default=None)

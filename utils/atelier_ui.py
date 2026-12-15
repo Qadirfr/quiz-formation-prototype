@@ -84,12 +84,65 @@ def _validate_event(event, version, attempt_id):
             and isinstance(event.get("request"), str) and 0 < len(event["request"]) <= 100)
 
 
-def process(event, state, questions, shown, evaluator, *, version, attempt_id, full_preview=False):
+def _mark(q, view, raw, evaluator):
+    if not isinstance(raw, dict):
+        raise ValueError("Vérifie ta réponse avant de la valider.")
+    answer = {"unknown": raw.get("unknown"), "values": raw.get("values")}
+    native = player._decode(q, view, answer)
+    if view["mode"] == "image" and not answer["unknown"]:
+        # Only the validated coordinates, not arbitrary fields sent with a point.
+        answer["values"] = native["points"]
+    result = player.evaluate(q, native, evaluator)
+    return {**feedback(q, view, native, result), "answer": answer}
+
+
+def _first_open(marks, total, adding=None):
+    return next((i for i in range(total) if i != adding and str(i) not in marks), total - 1)
+
+
+def _restore(entries, questions, shown, evaluator):
+    """Rebuild feedback once, only from the learner's committed answers."""
+    if not isinstance(entries, dict):
+        raise ValueError("Format des réponses incorrect.")
+    marks = {}
+    for key, raw in entries.items():
+        i = int(key)
+        if str(i) != key or not 0 <= i < len(questions):
+            raise ValueError("Numéro de cas incorrect.")
+        marks[key] = _mark(questions[i], shown[i], raw, evaluator)
+    return marks
+
+
+class _SaveError(Exception):
+    pass
+
+
+def _commit(progress, learner_key, key, answer, position):
+    from utils.quiz_progress import Conflict
+    from utils.resume_ui import checkpoint
+
+    try:
+        checkpoint(progress, learner_key, {key: answer}, position)
+    except Conflict as exc:
+        raise _SaveError("conflict") from exc
+    except Exception as exc:
+        raise _SaveError("retry") from exc
+
+
+def process(event, state, questions, shown, evaluator, *, version, attempt_id, full_preview=False,
+            progress=None, learner_key=None):
     """Apply one action. Always grade the locked server copy, never client feedback."""
     if not _validate_event(event, version, attempt_id):
         raise ValueError("L’atelier a changé. Rouvre la version actuelle.")
     marks = state["marks"]
     action = event.get("action")
+    if progress is not None and attempt_id > 0:
+        if progress["attempt_id"] != attempt_id or learner_key is None:
+            raise ValueError("Tentative incorrecte.")
+        if action == "leave":
+            from utils.resume_ui import leave
+            leave()
+            return None
     if attempt_id == 0 and action == "close_preview":
         return True
     if attempt_id == 0 and action == "reset":
@@ -109,23 +162,26 @@ def process(event, state, questions, shown, evaluator, *, version, attempt_id, f
         return {"edit_index": i}
     if action != "mark":
         raise ValueError("Sélectionne un cas de cet atelier.")
-    if str(i) in marks:
+    if str(i) in marks or (progress is not None and attempt_id > 0 and str(i) in progress["entries"]):
         # A retry cannot change an answer once its explanation has been shown.
         return None
-    raw = event.get("answer")
-    if not isinstance(raw, dict):
-        raise ValueError("Vérifie ta réponse avant de la valider.")
-    q, view = questions[i], shown[i]
-    answer = {"unknown": raw.get("unknown"), "values": raw.get("values")}
-    native = player._decode(q, view, answer)
-    result = player.evaluate(q, native, evaluator)
-    marks[str(i)] = {**feedback(q, view, native, result), "answer": answer}
+    mark = _mark(questions[i], shown[i], event.get("answer"), evaluator)
+    if progress is not None and attempt_id > 0:
+        # No correction (or locked answer) until this one write is acknowledged.
+        _commit(progress, learner_key, str(i), mark["answer"], _first_open(marks, len(questions), i))
+        state["revision"] = progress["revision"]
+    marks[str(i)] = mark
     return None
 
 
-def render(quiz, evaluator, *, attempt_id=0, learner_key=None, index=None):
+def render(quiz, evaluator, *, attempt_id=0, learner_key=None, index=None, progress=None):
     """A preview opens at an optional draft, in the same workshop layout."""
     preview = attempt_id == 0
+    if preview:
+        progress = None
+    if progress is not None and (progress["attempt_id"] != attempt_id or learner_key is None):
+        st.error("Cette progression ne correspond pas à la tentative ouverte.")
+        return None
     full_preview = preview and index is None
     key = (QUESTION if index is not None else REHEARSAL) if preview else ATTEMPT
     questions = quiz["questions"]
@@ -136,15 +192,35 @@ def render(quiz, evaluator, *, attempt_id=0, learner_key=None, index=None):
     # even if no visible prompt changed. The private digest stays on the server.
     identity = (attempt_id, learner_key, index, version, layout,
                 sha256(json.dumps(questions, ensure_ascii=False, sort_keys=True).encode()).digest() if preview else None)
-    if st.session_state.get(key, {}).get("identity") != identity:
-        st.session_state[key] = dict(identity=identity, marks={}, scope=token_hex(12), request="", error="")
+    revision = progress["revision"] if progress is not None else None
+    previous = st.session_state.get(key, {})
+    if previous.get("identity") != identity or previous.get("revision") != revision:
+        marks = {}
+        if progress is not None:
+            try:
+                marks = _restore(progress["entries"], questions, shown, evaluator)
+            except (ValueError, KeyError, TypeError, IndexError):
+                st.error("Impossible de relire la progression. Ne recommence pas le quiz : préviens ton formateur.")
+                if st.button("Revenir aux quiz", key="atelier_reprise_retour"):
+                    from utils.resume_ui import leave
+                    leave()
+                return None
+        st.session_state[key] = dict(identity=identity, marks=marks, revision=revision,
+                                     scope=token_hex(12), request="", error="")
     state = st.session_state[key]
     widget_key = "atelier_d1_" + state["scope"]
     event = state.get("pending") or st.session_state.get(widget_key)
     if event and isinstance(event, dict) and event.get("request") != state["request"]:
+        state.pop("save_error", None)
         try:
             result = process(event, state, questions, shown, evaluator, version=version, attempt_id=attempt_id,
-                             full_preview=full_preview)
+                             full_preview=full_preview, progress=progress, learner_key=learner_key)
+        except _SaveError as exc:
+            state["save_error"] = str(exc)
+            state["error"] = ("La tentative a changé dans un autre onglet ou appareil. "
+                              "Quitte et reprends l’atelier pour retrouver la version enregistrée."
+                              if str(exc) == "conflict" else
+                              "Enregistrement non confirmé. Ta réponse reste dans cet onglet.")
         except (ValueError, KeyError, TypeError, IndexError):
             state["error"] = "La réponse n’a pas été validée. Vérifie tes choix et réessaie."
         else:
@@ -163,8 +239,12 @@ def render(quiz, evaluator, *, attempt_id=0, learner_key=None, index=None):
     offset = "" if preview else ".stMain .block-container {padding-top: 4.25rem !important;}"
     st.html("<style>[data-testid='stMain'] {scroll-padding-top: 4.25rem;}" + offset + "</style>")
     component = components.declare_component("cdpo_atelier_d1", path=str(WIDGET))
+    resume = {}
+    if progress is not None:
+        resume = dict(resumable=True, resume_at=_first_open(state["marks"], len(questions)),
+                      save_error=state.get("save_error"))
     component(questions=shown, layout=layout, preview=preview, full_preview=full_preview,
               number=1 if index is None else index + 1, title=quiz.get("quiz_title", ""),
               marks=state["marks"], version=version, attempt_id=attempt_id, scope=state["scope"],
-              request=state["request"], error=state["error"], key=widget_key, default=None)
+              request=state["request"], error=state["error"], key=widget_key, default=None, **resume)
     return None

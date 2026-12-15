@@ -354,7 +354,7 @@ def _point(point):
     return {"x": point["x"], "y": point["y"]}
 
 
-def _scenario_path(question, choices):
+def _scenario_path(question, choices, *, partial=False):
     if not 0 < len(choices) <= MAX_STEPS:
         raise ValueError("Termine le parcours du scénario avant la remise.")
     nodes = {node["id"]: node for node in question["nodes"]}
@@ -367,9 +367,9 @@ def _scenario_path(question, choices):
             raise ValueError("Une décision du scénario est invalide.")
         path.append({"node_id": current, "choice_id": choice_id})
         current = choice["next"]
-    if current != "END":
+    if not partial and current != "END":
         raise ValueError("Termine le parcours du scénario avant la remise.")
-    return {"path": path, "completed": True}
+    return {"path": path, "completed": current == "END"}
 
 
 def _decode(q, shown, answer):
@@ -468,7 +468,84 @@ def _component():
     return components.declare_component("domain_question_player", path=str(WIDGET))
 
 
-def render(quiz, attempt_id, *, learner_key=None):
+def _draft_answer(view, raw):
+    """Allow an unfinished gesture, never grades, arbitrary objects or invalid options."""
+    if raw is None:
+        return None
+    if (not isinstance(raw, dict) or set(raw) != {"unknown", "values"}
+            or type(raw["unknown"]) is not bool or not isinstance(raw["values"], list)):
+        raise ValueError("Réponse non reconnue.")
+    values, mode = raw["values"], view["mode"]
+    if not values:
+        return raw if raw["unknown"] else None
+    if raw["unknown"]:
+        raise ValueError("Une abstention doit être vide.")
+    if mode == "scenario":
+        _scenario_path(view, values, partial=True)
+    elif mode == "image":
+        if len(values) > view["needed"]:
+            raise ValueError("Trop de repères.")
+        return {"unknown": False, "values": [_point(point) for point in values]}
+    else:
+        size = len(view["options"])
+        limit = {"multiple": view.get("needed"), "sort": len(view.get("rows", [])),
+                 "match": len(view.get("rows", [])), "order": size, "fill": view.get("slots")}.get(mode, 1)
+        if len(values) > limit:
+            raise ValueError("Trop de choix.")
+        selected = values
+        if mode in ("fill", "match", "sort"):
+            selected = [v for v in values if v is not None]
+        _indexes(selected, size, len(selected), distinct=mode != "sort")
+        if not selected:
+            return None
+    return raw
+
+
+def _save_draft(event, shown, version, progress, learner_key):
+    """One bounded batch per widget event. No submitted answer key is trusted."""
+    from utils import resume_ui
+    from utils.quiz_progress import Conflict
+
+    if (type(event.get("attempt_id")) is not int or event["attempt_id"] != progress["attempt_id"]
+            or event.get("version") != version or event.get("action") not in ("save", "leave")):
+        raise ValueError("Tentative incorrecte.")
+    if type(event.get("revision")) is not int or event["revision"] != progress["revision"]:
+        raise Conflict()
+    position, changes = event.get("position"), event.get("changes")
+    if (type(position) is not int or not 0 <= position < len(shown)
+            or not isinstance(changes, dict) or len(changes) > len(shown)):
+        raise ValueError("Progression incorrecte.")
+    allowed = {str(i): view for i, view in enumerate(shown)}
+    if not changes.keys() <= allowed.keys():
+        raise ValueError("Question inconnue.")
+    clean = {key: _draft_answer(allowed[key], value) for key, value in changes.items()}
+    if clean or position != progress["position"]:
+        resume_ui.checkpoint(progress, learner_key, clean, position)
+    if event["action"] == "leave":
+        resume_ui.leave()
+
+
+def _resume_args(event, shown, version, progress, learner_key, reply):
+    """Handle a pending save before rendering: the same rerun acknowledges it."""
+    from utils.quiz_progress import Conflict
+
+    if isinstance(event, dict) and event.get("action") in ("save", "leave"):
+        request = event.get("request")
+        if isinstance(request, str) and 0 < len(request) <= 100 and request != reply.get("request"):
+            reply.clear()
+            try:
+                _save_draft(event, shown, version, progress, learner_key)
+            except Conflict:
+                reply.update(conflict=True, error="Cette tentative a changé ailleurs. Reviens au menu pour reprendre la dernière sauvegarde.")
+            except Exception:
+                reply["error"] = "Sauvegarde non confirmée. Garde cet onglet ouvert."
+            reply["request"] = request
+    # Never include the private snapshot or any evaluation in the message.
+    return {**reply, "revision": progress["revision"], "position": progress["position"],
+            "entries": progress["entries"]}
+
+
+def render(quiz, attempt_id, *, learner_key=None, progress=None):
     """Yield the complete native response map only when the learner submits."""
     import streamlit as st
 
@@ -476,11 +553,37 @@ def render(quiz, attempt_id, *, learner_key=None):
     shown = public_questions(questions)
     version = question_version(shown)
     scope = hashlib.sha256(f"{attempt_id}/{learner_key or ''}".encode()).hexdigest()[:20]
+    if progress is not None:
+        from secrets import token_hex
+        # A newly resumed session must not replay the previous widget's last event.
+        scope = progress.setdefault("_classic_scope", token_hex(12))
+    widget_key = f"domain_player_{scope}"
+    extra = {}
+    if progress is not None:
+        if not learner_key or progress["attempt_id"] != attempt_id:
+            st.error("Cette tentative ne correspond pas à la session en cours.")
+            return None
+        # The receipt stays on the server for harmless reruns (e.g. frame resize).
+        reply = progress.setdefault("_classic_receipt", {})
+        extra["resume"] = _resume_args(st.session_state.get(widget_key), shown, version,
+                                      progress, learner_key, reply)
+        event = st.session_state.get(widget_key)
+        if (reply.get("conflict") and isinstance(event, dict) and event.get("action") == "reopen"
+                and event.get("attempt_id") == attempt_id and event.get("version") == version):
+            from utils.resume_ui import leave
+            leave()
+            return None
     payload = _component()(questions=shown, attempt_id=attempt_id, scope=scope, version=version,
                            title=quiz.get("quiz_title", "CDPO"), preview=False,
-                           key=f"domain_player_{scope}", default=None)
+                           key=widget_key, default=None, **extra)
     if payload is None:
         return None
+    if progress is not None and isinstance(payload, dict):
+        if payload.get("action") in ("save", "leave"):
+            return None
+        if type(payload.get("revision")) is not int or payload["revision"] != progress["revision"]:
+            st.error("La copie a changé. Vérifie la dernière sauvegarde avant de terminer.")
+            return None
     try:
         return decode_submission(questions, attempt_id, payload)
     except ValueError as exc:

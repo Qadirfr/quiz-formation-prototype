@@ -17,6 +17,7 @@ let activeSlot = null;
 let pending = false;
 let submissionSequence = 0;
 let contextOpen = null;
+let sync = null;
 
 function element(tag, css = "", text) {
   const node = document.createElement(tag);
@@ -65,6 +66,12 @@ function newState() {
 function restore() {
   const initial = newState();
   if (args.preview) return initial;
+  // A restored server attempt always takes priority over tab-local state.
+  if (args.resume) {
+    initial.index = args.resume.position;
+    initial.answers = initial.answers.map((empty, i) => args.resume.entries[i] ?? empty);
+    return initial;
+  }
   try {
     const saved = JSON.parse(sessionStorage.getItem(draftKey));
     if (saved && ["question", "review"].includes(saved.screen) && Number.isInteger(saved.index)
@@ -76,8 +83,137 @@ function restore() {
   return initial;
 }
 
-function persist() {
-  if (!args.preview) {
+// Single-flight queue: the learner can navigate and edit during a save. Only
+// changed answers are sent; a later selection wins within a coalesced batch.
+function saveStatus() {
+  const bar = root.querySelector(".save-bar");
+  if (!sync || !bar) return;
+  const label = bar.querySelector(".save-status");
+  label.classList.toggle("alert", Boolean(sync.error));
+  label.textContent = sync.error || (sync.intent || sync.flight || Object.keys(sync.dirty).length
+    ? "Enregistrement…" : sync.revision ? "Progression enregistrée" : "Sauvegarde automatique");
+  bar.querySelector("[data-retry]").hidden = !sync.error || sync.conflict;
+  const leave = bar.querySelector("[data-leave]");
+  leave.textContent = sync.conflict ? "Revenir au menu" : "Quitter et reprendre plus tard";
+  leave.disabled = !sync.conflict && Boolean(sync.intent || sync.error || pending);
+  for (const child of root.children) {
+    if (child !== bar) child.inert = Boolean(sync.intent || sync.conflict || pending);
+  }
+}
+
+function pauseSave(message) {
+  // A delayed leave might already have succeeded. Do not allow fresh answers
+  // until the host confirms a failure or takes the learner back to the menu.
+  if (sync.flight?.action !== "leave") sync.intent = null;
+  sync.error = message;
+  saveStatus();
+}
+
+function sendFlight() {
+  // A lost transport acknowledgement can be replayed with the original
+  // request ID but a distinct Streamlit component value. Never infer success.
+  const packet = sync.flight;
+  packet.delivery++;
+  sync.error = "";
+  clearTimeout(sync.timeout);
+  sync.timeout = setTimeout(() => {
+    if (packet.delivery < 2) sendFlight();
+    else pauseSave("Sauvegarde non confirmée. Garde cet onglet ouvert.");
+  }, 12000);
+  post("streamlit:setComponentValue", {dataType: "json", value: packet});
+  saveStatus();
+}
+
+function flush() {
+  if (!sync || sync.flight || sync.error || pending) return;
+  const changed = Object.keys(sync.dirty);
+  if (!changed.length && !sync.retryPosition && sync.intent !== "leave") {
+    if (sync.intent === "submit") {
+      sync.intent = null;
+      submitAnswers(root.querySelector('[data-action="submit"]'));
+    }
+    return;
+  }
+  let position = state.index;
+  const leaving = sync.intent === "leave";
+  if (!leaving && changed.includes(String(position)) && isComplete(questions[position], state.answers[position])) {
+    const next = state.answers.findIndex((a, i) => !isComplete(questions[i], a));
+    if (next !== -1) position = next;
+  }
+  sync.flight = {
+    action: leaving ? "leave" : "save", request: crypto.getRandomValues(new Uint32Array(4)).join("-"), delivery: 0,
+    attempt_id: args.attempt_id, version: args.version, revision: sync.revision,
+    position, changes: sync.dirty,
+  };
+  sync.dirty = {};
+  sync.retryPosition = false;
+  sendFlight();
+}
+
+function acknowledge(receipt) {
+  if (!sync?.flight || receipt?.request !== sync.flight.request) return;
+  clearTimeout(sync.timeout);
+  const sent = sync.flight;
+  sync.flight = null;
+  if (receipt.error) {
+    sync.dirty = {...sent.changes, ...sync.dirty};
+    sync.retryPosition = true;
+    sync.conflict = Boolean(receipt.conflict);
+    pauseSave(receipt.error);
+    if (!sync.conflict && !sync.retried) {
+      sync.retried = true;
+      sync.timer = setTimeout(retrySave, 1800);
+    }
+    return;
+  }
+  sync.retried = false;
+  sync.error = "";
+  sync.revision = receipt.revision;
+  flush();
+  saveStatus();
+}
+
+function retrySave() {
+  clearTimeout(sync.timer);
+  sync.error = "";
+  if (sync.flight) sendFlight();
+  else flush();
+  saveStatus();
+}
+
+function drainThen(action) {
+  if (sync.intent || sync.conflict || pending) return;
+  sync.intent = action;
+  if (sync.error) return retrySave();
+  clearTimeout(sync.timer);
+  flush();
+  saveStatus();
+}
+
+function saveBar() {
+  const bar = element("div", "save-bar");
+  const status = element("span", "save-status");
+  status.setAttribute("role", "status");
+  bar.append(status, control("Réessayer", retrySave, {retry: ""}),
+    control("Quitter et reprendre plus tard", () => {
+      if (!sync.conflict) return drainThen("leave");
+      post("streamlit:setComponentValue", {dataType: "json", value: {
+        action: "reopen", attempt_id: args.attempt_id, version: args.version,
+        request: crypto.getRandomValues(new Uint32Array(4)).join("-"),
+      }});
+    }, {leave: ""}));
+  return bar;
+}
+
+function persist(changed = false) {
+  if (sync) {
+    if (changed) sync.dirty[state.index] = state.answers[state.index];
+    if (!sync.error) {
+      clearTimeout(sync.timer);
+      if (changed) sync.timer = setTimeout(flush, 230);
+      else flush();
+    }
+  } else if (!args.preview) {
     try { sessionStorage.setItem(draftKey, JSON.stringify(state)); } catch {}
   }
 }
@@ -135,7 +271,7 @@ function navigate(screen, index = state.index) {
 
 function setValues(values, focus) {
   state.answers[state.index] = {unknown: false, values};
-  persist();
+  persist(true);
   render();
   if (focus) focusOn(focus);
 }
@@ -466,7 +602,7 @@ function questionScreen() {
   const skip = control("Je ne sais pas encore", () => {
     state.answers[i] = {unknown: !answer.unknown, values: []};
     activeSlot = null;
-    persist();
+    persist(true);
     render();
     focusOn('[data-action="unknown"]');
   }, {action: "unknown"}, answer.unknown ? "selected" : "");
@@ -498,6 +634,26 @@ function questionScreen() {
   }
 }
 
+function submitAnswers(submit) {
+  if (pending) return;
+  pending = true;
+  submit.disabled = true;
+  submit.textContent = "Enregistrement…";
+  post("streamlit:setComponentValue", {dataType: "json", value: {
+    attempt_id: args.attempt_id, version: args.version, submission: 1, answers: state.answers,
+    request: ++submissionSequence, ...(sync ? {revision: sync.revision} : {}),
+  }});
+  // Success removes this component. Allow another delivery if the host lost
+  // the request or the database was temporarily unavailable.
+  window.setTimeout(() => {
+    if (!submit.isConnected || !pending) return;
+    pending = false;
+    submit.disabled = false;
+    submit.textContent = "Renvoyer mes réponses";
+    saveStatus();
+  }, 20000);
+}
+
 function reviewScreen() {
   const card = element("section", "card");
   card.append(element("p", "eyebrow", args.title || "CDPO"));
@@ -524,22 +680,8 @@ function reviewScreen() {
     actions.append(close);
   } else {
     const submit = control(pending ? "Enregistrement…" : "Terminer et voir mon bilan", () => {
-      if (pending) return;
-      pending = true;
-      submit.disabled = true;
-      submit.textContent = "Enregistrement…";
-      post("streamlit:setComponentValue", {dataType: "json", value: {
-        attempt_id: args.attempt_id, version: args.version, submission: 1, answers: state.answers,
-        request: ++submissionSequence,
-      }});
-      // Success removes this component. Allow another delivery if the host lost
-      // the request or the database was temporarily unavailable.
-      window.setTimeout(() => {
-        if (!submit.isConnected || !pending) return;
-        pending = false;
-        submit.disabled = false;
-        submit.textContent = "Renvoyer mes réponses";
-      }, 20000);
+      if (sync) drainThen("submit");
+      else submitAnswers(submit);
     }, {action: "submit"}, "primary");
     submit.disabled = pending;
     actions.append(submit);
@@ -550,8 +692,10 @@ function reviewScreen() {
 
 function render() {
   root.replaceChildren();
+  if (sync) root.append(saveBar());
   if (state.screen === "review" && !singlePreview()) reviewScreen();
   else questionScreen();
+  saveStatus();
 }
 
 function post(type, data) {
@@ -563,14 +707,25 @@ window.addEventListener("message", event => {
   parentOrigin = event.origin;
   const next = event.data.args;
   if (!Array.isArray(next?.questions) || !next.questions.length) return;
-  const key = JSON.stringify(["cdpo-domain-1", next.scope, next.attempt_id, next.version, next.preview, next.full_preview, next.number]);
+  const key = JSON.stringify([next.resume ? "quiz-resume" : "cdpo-domain-1",
+    next.scope, next.attempt_id, next.version, next.preview, next.full_preview, next.number]);
   // Streamlit also sends render on frame resize, including when a native
   // disclosure opens. Keep the existing DOM, focus and pending submission.
-  if (draftKey === key && args.title === next.title) return;
+  if (draftKey === key && args.title === next.title) {
+    acknowledge(next.resume);
+    return;
+  }
   args = next;
+  document.title = next.title || "Quiz · QA Services";
   questions = next.questions;
   if (draftKey !== key) {
     draftKey = key;
+    clearTimeout(sync?.timer);
+    clearTimeout(sync?.timeout);
+    sync = args.resume && !args.preview ? {
+      revision: args.resume.revision, dirty: {}, conflict: args.resume.conflict,
+      error: args.resume.conflict ? args.resume.error : "",
+    } : null;
     state = restore();
     contextOpen = null;
     activeSlot = null;

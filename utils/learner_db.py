@@ -347,7 +347,7 @@ def start_or_resume_learner_attempt(learner_id, quiz_title):
         return int(attempt_id)
 
 
-def submit_graded_attempt(attempt_id, learner_id, quiz_title, results, level_for_percentage):
+def submit_graded_attempt(attempt_id, learner_id, quiz_title, results, level_for_percentage, *, revision=None):
     """Enregistre le bilan et toutes ses réponses dans une même transaction."""
     init_learner_db()
     pg = _pg()
@@ -362,18 +362,30 @@ def submit_graded_attempt(attempt_id, learner_id, quiz_title, results, level_for
         if row is None:
             raise ValueError("Cette tentative ne correspond pas au test en cours.")
         if row["finished_at"] is None:
-            values = [_answer_values(attempt_id=attempt_id, **item) for item in results]
+            if revision is not None:
+                from utils.quiz_progress import before_finish
+                before_finish(conn, learner_id, attempt_id, revision)
+            values = [_answer_values(attempt_id=attempt_id, **{
+                k: v for k, v in item.items() if k != "scorable"
+            }) for item in results]
             cursor = conn.cursor()
             try:
                 cursor.executemany(_insert_answer_sql(), values)
             finally:
                 cursor.close()
-            score = sum(item["score"] for item in results)
-            percentage = round(100 * score / len(results), 1)
+            # Keep the original denominator for legacy players. The new
+            # mixed reader can also contain ungraded or manually marked items.
+            scored, manual = results, 0
+            if revision is not None:
+                graded = [item for item in results if item.get("scorable", True) is not False]
+                manual = sum(item["is_correct"] is None for item in graded)
+                scored = [item for item in graded if item["is_correct"] is not None]
+            score = sum(item["score"] for item in scored)
+            percentage = round(100 * score / len(scored), 1) if scored else 0.0
             conn.execute(
                 f"UPDATE quiz_attempts SET finished_at = CURRENT_TIMESTAMP, score = {mark}, "
-                f"max_score = {mark}, percentage = {mark}, recommended_level = {mark} " + where,
-                (score, len(results), percentage, level_for_percentage(percentage), *identity),
+                f"max_score = {mark}, percentage = {mark}, recommended_level = {mark}, manual_count = {mark} " + where,
+                (score, len(scored), percentage, level_for_percentage(percentage), manual, *identity),
             )
         conn.commit()
 

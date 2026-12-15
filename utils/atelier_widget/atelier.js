@@ -17,7 +17,7 @@ const footer = document.getElementById("footer");
 const nav = document.getElementById("nav");
 const formats = document.getElementById("formats");
 const summary = document.getElementById("summary");
-let args, parentOrigin, scope, pending, timeout, responseKey;
+let args, parentOrigin, scope, pending, timeout, responseKey, failedMark;
 let questions = [], drafts = [], marks = {};
 let index = 0, page = "case", error = "";
 
@@ -329,6 +329,7 @@ function correction(q, mark) {
   box.id = "answer";
   box.tabIndex = -1;
   box.append(el("h2", "", mark.heading));
+  if (args.resumable) box.append(el("p", "saved small", "Réponse enregistrée."));
   if (mark.sections?.length) {
     box.append(el("b", "", "Ta réponse"));
     for (const line of mark.selected) box.append(rich(el("p"), line));
@@ -509,6 +510,12 @@ function showFormats() {
   paper.append(actions);
 }
 
+function leave() {
+  const unsaved = failedMark || drafts.some((draft, i) => !marks[i] && draft.length);
+  if (unsaved && !window.confirm("Seuls les cas validés sont enregistrés. Quitter sans les choix non validés ?")) return;
+  submit("leave");
+}
+
 function render() {
   formats.disabled = summary.disabled = Boolean(pending);
   menu();
@@ -516,15 +523,35 @@ function render() {
   if (page === "case") showCase();
   else if (page === "report") showReport();
   else showFormats();
+  if (failedMark || args.save_error === "conflict") {
+    // A lost acknowledgement may mean that this exact choice is already locked.
+    // Do not allow a second, different selection before resolving the retry.
+    formats.disabled = summary.disabled = true;
+    for (const control of document.querySelectorAll("main button, main select, main input")) {
+      control.disabled = true;
+    }
+  }
   if (error) {
-    const box = el("p", "status", error);
+    const box = el("div", "status", error);
     box.setAttribute("role", "alert");
+    if (failedMark) {
+      const {index, answer} = failedMark;
+      box.append(button("Réessayer", () => submit("mark", {index, answer}), "main"));
+    }
     paper.append(box);
   }
   footer.replaceChildren();
   if (args.preview) {
     footer.append("Aperçu formateur · Aucune tentative enregistrée. ",
       button("Revenir à l’éditeur", () => submit("close_preview"), "flat"));
+  } else if (args.resumable) {
+    const message = error ? "" : pending?.action === "mark" ? "Enregistrement…"
+      : count() === questions.length ? "Tous les cas sont enregistrés. Pense à remettre ton bilan."
+      : count() ? "Progression enregistrée · " + count() + " / " + questions.length + " cas validés"
+      : "Chaque réponse validée sera enregistrée.";
+    const status = el("span", "saved", message);
+    status.setAttribute("role", "status");
+    footer.append(status, button("Quitter et reprendre plus tard", leave, "flat"));
   } else {
     footer.append("Entraînement individuel · Valide chaque réponse puis enregistre ton bilan à la fin du parcours.");
   }
@@ -543,6 +570,7 @@ function submit(action, data = {}) {
   post("streamlit:setComponentValue", {dataType: "json", value: pending});
   timeout = setTimeout(() => {
     if (pending?.request !== request) return;
+    if (args.resumable && pending.action === "mark") failedMark = pending;
     pending = null;
     error = "Le serveur ne répond pas. Vérifie ta connexion et réessaie sans quitter l’atelier.";
     render();
@@ -578,6 +606,10 @@ window.addEventListener("message", event => {
   const fresh = scope !== key;
   const ack = !fresh && pending && next.request === pending.request;
   const action = ack && pending.action;
+  if (fresh || next.save_error === "conflict" || (failedMark && next.marks?.[failedMark.index])) {
+    failedMark = null;
+  }
+  if (action === "mark") failedMark = next.save_error === "retry" ? pending : null;
   if (fresh || ack) {
     clearTimeout(timeout);
     pending = null;
@@ -592,8 +624,8 @@ window.addEventListener("message", event => {
   error = next.error || "";
   if (fresh || (action === "reset" && !error)) {
     drafts = questions.map(() => []);
-    page = "case";
-    index = Math.max(0, Math.min(questions.length - 1, (next.number || 1) - 1));
+    page = next.resumable && count() === questions.length ? "report" : "case";
+    index = Math.max(0, Math.min(questions.length - 1, next.resume_at ?? ((next.number || 1) - 1)));
   }
   render();
   if (action === "mark" && marks[index]) {

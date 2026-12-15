@@ -66,7 +66,7 @@ from utils.visual_templates import (
 from utils.export_utils import quiz_to_csv_bytes, quiz_to_json_bytes, quiz_to_markdown, quiz_to_markdown_bytes
 from utils.file_reader import clean_training_text, read_uploaded_file
 from utils import cdpo_preassessment as cdpo
-from utils import domain_player
+from utils import domain_player, quiz_progress, resume_ui
 from utils.quiz_presentation import render_presentation_image
 from utils.learner_db import (
     get_learner_attempt,
@@ -4816,6 +4816,8 @@ Pour une image, renseigne `media_url`, puis éventuellement `media_caption` et `
 
     with tab_results:
         st.subheader("Résultats des apprenants")
+        if quiz_progress.enabled():
+            resume_ui.trainer_overview()
         attempts = get_attempts_summary(limit=200, completed_only=True)
 
         if not attempts:
@@ -6929,6 +6931,17 @@ def check_open_access(login, revision, activities):
         st.rerun(scope="app")
 
 
+def _normalized_question_for_report(question):
+    question_for_save = dict(question)
+    if is_fill_blank_question(question):
+        question_for_save["type"] = "fill_blank"
+    elif is_self_assessment_question(question):
+        question_for_save["type"] = "self_assessment"
+    elif is_ordering_question(question):
+        question_for_save["type"] = "ordering"
+    return question_for_save
+
+
 def learner_app(account=None) -> None:
     learner = st.session_state.learner
     learner_name = (
@@ -6974,6 +6987,14 @@ def learner_app(account=None) -> None:
         st.divider()
         if st.button("Déconnexion", key="qa_v22_13_nav_logout", width="stretch"):
             logout()
+
+    resume = bool(account) and quiz_progress.enabled()
+    if (resume and learner_page == "Passer un quiz / s’entraîner"
+            and resume_ui.run(learner["id"], account["activities"], evaluate_answer,
+                              recommendation_from_percentage, render_attempt_report,
+                              _normalized_question_for_report,
+                              (render_test_question, has_interactive_card_activity, is_complete_decision))):
+        return
 
     activity = st.session_state.get("attempt_activity")
     if (
@@ -7064,6 +7085,12 @@ def learner_app(account=None) -> None:
             key="learner_training_mode_v23_perf",
         )
         _learner_mode_started = time.perf_counter()
+
+        drafts = set()
+        if resume and learner_mode in ("Quiz préparé", "Banque de questions"):
+            drafts = resume_ui.menu(learner["id"], account["activities"], learner_mode)
+            if drafts is None or "bank" in drafts:
+                return
 
         if learner_mode == "Examen écrit":
             written_ui.learner_exam(learner, account)
@@ -7330,6 +7357,9 @@ def learner_app(account=None) -> None:
                         mode=mode_key,
                         learner_email=learner["email"],
                     )
+                    if resume:
+                        resume_ui.start(learner["id"], "bank", None, active_quiz)
+                        return
                     attempt_id = start_attempt(
                         learner_id=learner["id"],
                         quiz_id=None,
@@ -7345,7 +7375,12 @@ def learner_app(account=None) -> None:
 
         else:
             st.markdown("### Quiz préparé")
-            if (not account or "pre" in account["activities"]) and render_cdpo_pilot(learner):
+            if resume:
+                if ("pre" in account["activities"] and "pre" not in drafts and
+                        st.button("Tester le pré-assessment CDPO", type="primary", key="start_cdpo")):
+                    resume_ui.start_pre(learner["id"])
+                    return
+            elif (not account or "pre" in account["activities"]) and render_cdpo_pilot(learner):
                 return
             st.caption(
                 "Choisis un quiz déjà préparé par le formateur. "
@@ -7356,7 +7391,8 @@ def learner_app(account=None) -> None:
                 return
             saved_quizzes = [r for r in list_saved_quizzes() if f"quiz:{r['id']}" in account["activities"]]
             if not saved_quizzes:
-                st.warning("Aucun quiz disponible pour le moment.")
+                if not drafts and not (resume and "pre" in account["activities"]):
+                    st.warning("Aucun quiz disponible pour le moment.")
             else:
                 labels = []
                 for row in saved_quizzes:
@@ -7374,15 +7410,23 @@ def learner_app(account=None) -> None:
                 )
                 selected = saved_quizzes[selected_index]
 
-                if st.button("Démarrer ce quiz", type="primary", width="stretch"):
+                if f"quiz:{selected['id']}" in drafts:
+                    st.caption("Ce quiz est déjà commencé. Utilise « Reprendre » ci-dessus.")
+                elif st.button("Démarrer ce quiz", type="primary", width="stretch"):
                     loaded_quiz = load_quiz(selected["id"])
                     if loaded_quiz is None:
                         st.error("Quiz introuvable.")
                     elif (reader := domain_player.reader(loaded_quiz)) == "invalid":
                         st.warning("L’atelier est en cours de vérification. Préviens ton formateur.")
                     elif ("pre" in account["activities"] and cdpo.is_prepared_pilot(loaded_quiz)):
+                        if resume:
+                            resume_ui.start_pre(learner["id"])
+                            return
                         st.session_state.cdpo_pilot_attempt = start_or_resume_learner_attempt(learner["id"], cdpo.TITLE)
                         st.rerun()
+                    elif resume:
+                        resume_ui.start(learner["id"], f"quiz:{selected['id']}", selected["id"], loaded_quiz)
+                        return
                     else:
                         attempt_id = start_attempt(
                             learner_id=learner["id"],
@@ -7455,13 +7499,7 @@ def learner_app(account=None) -> None:
                         max_score += 1.0
                         total_score += score
 
-                    question_for_save = dict(question)
-                    if is_fill_blank_question(question):
-                        question_for_save["type"] = "fill_blank"
-                    elif is_self_assessment_question(question):
-                        question_for_save["type"] = "self_assessment"
-                    elif is_ordering_question(question):
-                        question_for_save["type"] = "ordering"
+                    question_for_save = _normalized_question_for_report(question)
 
                     save_attempt_result(
                         attempt_id=attempt_id,

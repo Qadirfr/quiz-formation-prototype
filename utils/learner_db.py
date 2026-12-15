@@ -312,9 +312,22 @@ def start_or_resume_learner_attempt(learner_id, quiz_title):
             conn.execute("SELECT id FROM learners WHERE id = %s FOR UPDATE", (learner_id,))
         else:
             conn.execute("BEGIN IMMEDIATE")
+        # A legacy pre-assessment must not take over a resumable draft when
+        # the feature is switched off. Installs without the migration still work.
+        exclude_drafts = ""
+        if pg:
+            private = conn.execute(
+                "SELECT CASE WHEN current_schema() = 'formation_stagiaires' THEN "
+                "to_regclass('formation_stagiaires.quiz_progress') IS NOT NULL ELSE false END AS ok"
+            ).fetchone()["ok"]
+            if private:
+                exclude_drafts = ("AND NOT EXISTS (SELECT 1 FROM formation_stagiaires.quiz_progress p "
+                                  "WHERE p.attempt_id = qa.id) ")
+        elif conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='quiz_progress'").fetchone():
+            exclude_drafts = "AND NOT EXISTS (SELECT 1 FROM quiz_progress p WHERE p.attempt_id = qa.id) "
         row = conn.execute(
-            f"SELECT id FROM quiz_attempts WHERE learner_id = {mark} AND quiz_title = {mark} "
-            "AND quiz_id IS NULL AND finished_at IS NULL ORDER BY id DESC LIMIT 1",
+            f"SELECT qa.id FROM quiz_attempts qa WHERE learner_id = {mark} AND quiz_title = {mark} "
+            "AND quiz_id IS NULL AND finished_at IS NULL " + exclude_drafts + "ORDER BY qa.id DESC LIMIT 1",
             (learner_id, quiz_title),
         ).fetchone()
         if row:
@@ -445,15 +458,17 @@ def _attempts(where_sql: str = "", params: tuple = (), limit: int = 200) -> List
     return _fetchall(sql, (*params, limit))
 
 
-def get_attempts_summary(limit: int = 200) -> List[Dict[str, Any]]:
+def get_attempts_summary(limit: int = 200, *, completed_only: bool = False) -> List[Dict[str, Any]]:
     init_learner_db()
-    return _attempts(limit=limit)
+    return _attempts("WHERE qa.finished_at IS NOT NULL" if completed_only else "", limit=limit)
 
 
-def get_attempts_for_learner_email(email: str, limit: int = 100) -> List[Dict[str, Any]]:
+def get_attempts_for_learner_email(email: str, limit: int = 100, *, completed_only: bool = False) -> List[Dict[str, Any]]:
     init_learner_db()
     clean_email = email.strip().lower()
     where = "WHERE lower(l.email) = %s" if _pg() else "WHERE lower(l.email) = ?"
+    if completed_only:
+        where += " AND qa.finished_at IS NOT NULL"
     return _attempts(where, (clean_email,), limit)
 
 

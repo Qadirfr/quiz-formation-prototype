@@ -4816,7 +4816,7 @@ Pour une image, renseigne `media_url`, puis éventuellement `media_caption` et `
 
     with tab_results:
         st.subheader("Résultats des apprenants")
-        attempts = get_attempts_summary(limit=200)
+        attempts = get_attempts_summary(limit=200, completed_only=True)
 
         if not attempts:
             st.info("Aucun résultat enregistré pour le moment.")
@@ -7495,10 +7495,7 @@ def learner_app(account=None) -> None:
                 st.session_state.active_quiz_for_test = None
 
                 st.success("Quiz terminé. Voici ta restitution.")
-                current_attempt = get_attempts_for_learner_email(
-                    learner["email"],
-                    limit=1,
-                )[0]
+                current_attempt = get_learner_attempt(attempt_id, learner["id"])
                 details = get_attempt_answers(attempt_id)
                 render_attempt_report(
                     current_attempt,
@@ -7516,7 +7513,7 @@ def learner_app(account=None) -> None:
         st.subheader("Mes résultats et restitutions")
 
         learner_email = learner.get("email", "")
-        attempts = get_attempts_for_learner_email(learner_email, limit=100)
+        attempts = get_attempts_for_learner_email(learner_email, limit=100, completed_only=True)
         papers = written_ui.results_access(learner, account)
         paper_by_id = {p["id"]: p for p in papers}
         written_rows = []

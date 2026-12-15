@@ -56,3 +56,15 @@ h1,h2,h3,h4,p,ol,ul,figure{margin:0}h1,h2{font-family:var(--serif);font-weight:5
 }
 .question-card .pick, .question-card legend { overflow-wrap: anywhere; }
 .question-card .row select { min-width: 0; }
+.draft-tools {
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:.5rem;
+  margin-top:.875rem;
+  color:var(--muted);
+  font-size:.94rem;
+}
+.draft-tools [role=status] {flex:1 1 11rem;}
+.draft-tools.failed [role=status] {color:#88420f;}
+.draft-tools .quiet {padding:.4rem .8rem;}

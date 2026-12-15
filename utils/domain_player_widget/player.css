@@ -116,3 +116,6 @@ mark { color: inherit; border-radius: .12em; }
 @media (max-width: 380px) {
   .sort-options { flex-direction: column; }
 }
+.save-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .55rem; margin-bottom: .45rem; color: var(--muted); font-size: .875rem; }
+.save-bar .control { min-height: 36px; padding: .3rem .6rem; }
+.save-bar [data-leave] { margin-left: auto; }

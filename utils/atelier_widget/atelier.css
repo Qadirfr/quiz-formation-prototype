@@ -133,6 +133,11 @@ button.main:hover:not(:disabled) { color: #fff; background: #005249; }
 aside .grid button { min-width: 0; }
 aside .grid button.here { z-index: 1; }
 .status { color: #6b3705; padding: 12px; background: #fff5e6; border-radius: 9px; }
+.status button { display: block; margin-top: 10px; }
+.saved { color: #075d51; }
+.answer .saved { margin: -4px 0 12px; }
+footer:has(.saved) { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px; }
+footer .flat { background: transparent; padding-inline: 0; }
 :focus-visible { outline: 3px solid #e6ac37; outline-offset: 2px; }
 h1:focus, #answer:focus { outline: none; }
 mark { color: inherit; }

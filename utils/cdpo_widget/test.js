@@ -35,7 +35,104 @@ function resume() {
   return clean();
 }
 
-function save() { if (previewNumber !== null) return; try { sessionStorage.setItem(storageKey, JSON.stringify(state)); } catch {} }
+// Only the resumable learner widget uses this channel. Never restore a local
+// draft over the server's copy (including when this is a shared computer).
+let sync = null;
+const requestId = () => crypto.randomUUID?.() || String(Date.now()) + "-" + Math.random();
+function badge() {
+  const box = root.querySelector(".draft-tools");
+  if (!box || !sync) return;
+  const message = sync.error || (sync.intent === "finish" ? "Remise en cours…" :
+    sync.pending || sync.timer ? "Sauvegarde en cours…" :
+    sync.revision ? "Progression enregistrée" : "Sauvegarde automatique");
+  box.classList.toggle("failed", Boolean(sync.error));
+  box.querySelector('[role="status"]').textContent = message;
+  box.querySelector('[data-action="retry"]').hidden = !sync.error || sync.conflict;
+  const quit = box.querySelector('[data-action="leave"]');
+  quit.disabled = Boolean(sync.intent || (sync.error && !sync.conflict));
+  quit.textContent = sync.conflict ? "Revenir au menu" : "Quitter et reprendre plus tard";
+}
+
+function transmit() {
+  const job = sync.pending;
+  clearTimeout(sync.watch);
+  sync.watch = setTimeout(() => {
+    sync.error = "Sauvegarde non confirmée. Ne ferme pas cet onglet.";
+    badge();
+  }, 15000);
+  post("streamlit:setComponentValue", {value: job, dataType: "json"});
+  badge();
+}
+
+function flush() {
+  clearTimeout(sync.timer);
+  sync.timer = null;
+  if (sync.pending || sync.error) return;
+  if (!sync.intent && !sync.dirty.size && state.index === sync.position) return badge();
+  const changes = {};
+  for (const i of sync.dirty) {
+    const answer = state.answers[i];
+    changes[i] = answer.unknown || answer.values.some(Number.isInteger)
+      ? {unknown:answer.unknown, values:Array.from(answer.values, v => v ?? null)} : null;
+  }
+  sync.dirty.clear();
+  sync.pending = {
+    request:requestId(), revision:sync.revision, scope:sync.scope,
+    action:sync.intent || "save", changes, position:state.index, attempt_id:attemptId
+  };
+  transmit();
+}
+
+function save(edited=false) {
+  if (previewNumber !== null) return;
+  if (!sync) {
+    try { sessionStorage.setItem(storageKey, JSON.stringify(state)); } catch {}
+    return;
+  }
+  if (edited) sync.dirty.add(state.index);
+  clearTimeout(sync.timer);
+  sync.timer = setTimeout(flush, 180);
+}
+
+function resumeServer(args) {
+  const incoming = args.resume;
+  if (!sync || incoming.scope !== sync.scope) {
+    clearTimeout(sync?.timer);
+    clearTimeout(sync?.watch);
+    previewNumber = null;
+    attemptId = args.attempt_id;
+    questions = args.questions;
+    state = clean();
+    sync = {scope:incoming.scope, revision:incoming.revision, position:incoming.position,
+            dirty:new Set(), error:incoming.error || "", conflict:incoming.conflict};
+    for (let i=0; i<questions.length; i++) {
+      const answer = incoming.entries[i];
+      if (answer) state.answers[i] = answer;
+    }
+    if (sync.revision || Object.keys(incoming.entries).length) {
+      state.index = incoming.position;
+      state.screen = "test";
+    }
+    return render();
+  }
+  // An unrelated Streamlit rerun must not overwrite edits made while saving,
+  // collapse an open question map, or move the learner's keyboard focus.
+  if (!sync.pending || sync.pending.request !== incoming.request) return;
+  clearTimeout(sync.watch);
+  const sent = sync.pending;
+  sync.pending = null;
+  sync.error = incoming.error || "";
+  sync.conflict = incoming.conflict;
+  sync.revision = incoming.revision;
+  sync.position = incoming.position;
+  if (sync.error) {
+    for (const i of Object.keys(sent.changes)) sync.dirty.add(Number(i));
+    sync.intent = null;
+    return badge();
+  }
+  flush();
+}
+
 const esc = value => String(value).replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 // Only our own <mark> tags become markup, including for phrases containing HTML.
 function makeHighlighter(phrases) {
@@ -152,13 +249,20 @@ function review() {
 function render() {
   root.className = state.screen === "test" ? "question-page" : "";
   root.innerHTML=({intro,test,review})[state.screen]();
+  if (sync) {
+    root.insertAdjacentHTML("beforeend", '<div class="draft-tools"><span role="status"></span>' +
+      button("retry","Réessayer","quiet","hidden") +
+      button("leave","Quitter et reprendre plus tard","quiet") + '</div>');
+    badge();
+  }
 }
 function updateAnswer(control) {
-  save();render();
+  save(true);render();
   if(control) root.querySelector(control)?.focus({preventScroll:true});
 }
 root.addEventListener("change",e=>{
   if(state.screen!=="test" || !e.target.matches("[data-field]")) return;
+  if (sync?.intent || sync?.conflict) return render();
   const j=Number(e.target.dataset.field),a=state.answers[state.index];
   a.unknown=false;a.values[j]=e.target.value===""?null:Number(e.target.value);
   updateAnswer("[data-field='"+j+"']");
@@ -166,6 +270,24 @@ root.addEventListener("change",e=>{
 root.addEventListener("click",e=>{
   const b=e.target.closest("button");if(!b || b.disabled)return;
   const act=b.dataset.action, i=state.index, q=questions[i], a=state.answers[i];
+  if (sync && act === "retry") {
+    sync.error = "";
+    if (!sync.pending) return flush();
+    // Lost acknowledgement: replay the same logical request, never a new write.
+    sync.pending.retry = (sync.pending.retry || 0) + 1;
+    return transmit();
+  }
+  if (sync?.conflict && act === "leave") {
+    return post("streamlit:setComponentValue", {value:{action:"reopen", request:requestId(),
+      scope:sync.scope, attempt_id:attemptId}, dataType:"json"});
+  }
+  if (sync?.intent || sync?.conflict) return;
+  if (sync && (act === "leave" || (act === "submit" && tally() === questions.length))) {
+    if (sync.error) return;
+    sync.intent = act === "leave" ? "leave" : "finish";
+    badge();
+    return flush();
+  }
   if(b.hasAttribute("data-jump"))return navigate("test",Number(b.dataset.jump));
   if(act==="start")return navigate("test",0);
   if(act==="review" && tally()===questions.length)return navigate("review");
@@ -213,6 +335,7 @@ window.addEventListener("message", event => {
   if (event.source !== window.parent || event.data?.type !== "streamlit:render") return;
   const args = event.data.args;
   parentOrigin = event.origin;
+  if (args.resume && !args.preview) return resumeServer(args);
   if (args.preview === true) {
     previewNumber = args.number;
     questions = args.questions;

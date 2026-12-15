@@ -312,9 +312,22 @@ def start_or_resume_learner_attempt(learner_id, quiz_title):
             conn.execute("SELECT id FROM learners WHERE id = %s FOR UPDATE", (learner_id,))
         else:
             conn.execute("BEGIN IMMEDIATE")
+        # A legacy pre-assessment must not take over a resumable draft when
+        # the feature is switched off. Installs without the migration still work.
+        exclude_drafts = ""
+        if pg:
+            private = conn.execute(
+                "SELECT CASE WHEN current_schema() = 'formation_stagiaires' THEN "
+                "to_regclass('formation_stagiaires.quiz_progress') IS NOT NULL ELSE false END AS ok"
+            ).fetchone()["ok"]
+            if private:
+                exclude_drafts = ("AND NOT EXISTS (SELECT 1 FROM formation_stagiaires.quiz_progress p "
+                                  "WHERE p.attempt_id = qa.id) ")
+        elif conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='quiz_progress'").fetchone():
+            exclude_drafts = "AND NOT EXISTS (SELECT 1 FROM quiz_progress p WHERE p.attempt_id = qa.id) "
         row = conn.execute(
-            f"SELECT id FROM quiz_attempts WHERE learner_id = {mark} AND quiz_title = {mark} "
-            "AND quiz_id IS NULL AND finished_at IS NULL ORDER BY id DESC LIMIT 1",
+            f"SELECT qa.id FROM quiz_attempts qa WHERE learner_id = {mark} AND quiz_title = {mark} "
+            "AND quiz_id IS NULL AND finished_at IS NULL " + exclude_drafts + "ORDER BY qa.id DESC LIMIT 1",
             (learner_id, quiz_title),
         ).fetchone()
         if row:
@@ -334,7 +347,7 @@ def start_or_resume_learner_attempt(learner_id, quiz_title):
         return int(attempt_id)
 
 
-def submit_graded_attempt(attempt_id, learner_id, quiz_title, results, level_for_percentage):
+def submit_graded_attempt(attempt_id, learner_id, quiz_title, results, level_for_percentage, *, revision=None):
     """Enregistre le bilan et toutes ses réponses dans une même transaction."""
     init_learner_db()
     pg = _pg()
@@ -349,18 +362,30 @@ def submit_graded_attempt(attempt_id, learner_id, quiz_title, results, level_for
         if row is None:
             raise ValueError("Cette tentative ne correspond pas au test en cours.")
         if row["finished_at"] is None:
-            values = [_answer_values(attempt_id=attempt_id, **item) for item in results]
+            if revision is not None:
+                from utils.quiz_progress import before_finish
+                before_finish(conn, learner_id, attempt_id, revision)
+            values = [_answer_values(attempt_id=attempt_id, **{
+                k: v for k, v in item.items() if k != "scorable"
+            }) for item in results]
             cursor = conn.cursor()
             try:
                 cursor.executemany(_insert_answer_sql(), values)
             finally:
                 cursor.close()
-            score = sum(item["score"] for item in results)
-            percentage = round(100 * score / len(results), 1)
+            # Keep the original denominator for legacy players. The new
+            # mixed reader can also contain ungraded or manually marked items.
+            scored, manual = results, 0
+            if revision is not None:
+                graded = [item for item in results if item.get("scorable", True) is not False]
+                manual = sum(item["is_correct"] is None for item in graded)
+                scored = [item for item in graded if item["is_correct"] is not None]
+            score = sum(item["score"] for item in scored)
+            percentage = round(100 * score / len(scored), 1) if scored else 0.0
             conn.execute(
                 f"UPDATE quiz_attempts SET finished_at = CURRENT_TIMESTAMP, score = {mark}, "
-                f"max_score = {mark}, percentage = {mark}, recommended_level = {mark} " + where,
-                (score, len(results), percentage, level_for_percentage(percentage), *identity),
+                f"max_score = {mark}, percentage = {mark}, recommended_level = {mark}, manual_count = {mark} " + where,
+                (score, len(scored), percentage, level_for_percentage(percentage), manual, *identity),
             )
         conn.commit()
 
@@ -445,15 +470,17 @@ def _attempts(where_sql: str = "", params: tuple = (), limit: int = 200) -> List
     return _fetchall(sql, (*params, limit))
 
 
-def get_attempts_summary(limit: int = 200) -> List[Dict[str, Any]]:
+def get_attempts_summary(limit: int = 200, *, completed_only: bool = False) -> List[Dict[str, Any]]:
     init_learner_db()
-    return _attempts(limit=limit)
+    return _attempts("WHERE qa.finished_at IS NOT NULL" if completed_only else "", limit=limit)
 
 
-def get_attempts_for_learner_email(email: str, limit: int = 100) -> List[Dict[str, Any]]:
+def get_attempts_for_learner_email(email: str, limit: int = 100, *, completed_only: bool = False) -> List[Dict[str, Any]]:
     init_learner_db()
     clean_email = email.strip().lower()
     where = "WHERE lower(l.email) = %s" if _pg() else "WHERE lower(l.email) = ?"
+    if completed_only:
+        where += " AND qa.finished_at IS NOT NULL"
     return _attempts(where, (clean_email,), limit)
 
 

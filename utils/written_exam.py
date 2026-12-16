@@ -8,11 +8,30 @@ import math
 from pathlib import Path
 import secrets
 
-from utils.db_runtime import get_connection, get_database_mode
+from utils.db_runtime import get_connection, get_database_mode, get_setting
 
 
 class ExamError(ValueError):
     pass
+
+
+def timed(slug):
+    return slug.startswith("cdpo-red-")
+
+
+def is_enabled(slug):
+    if not timed(slug):
+        return True
+    # Production pilot: only the two pinned versions can be assigned by the
+    # trainer when the deployment setting is absent. No implicit enrolment:
+    # each start also requires the account, cohort, window and assigned slug.
+    explicit = get_setting("CDPO_WRITTEN_ENABLED")
+    if explicit is None:
+        return get_database_mode() == "postgres" and slug in {
+            "cdpo-red-02-v1-f3142a12", "cdpo-red-03-v1-6960fcd0"
+        }
+    enabled = {s.strip() for s in explicit.split(",")}
+    return slug.split("-")[2] in enabled.intersection({"02", "03"})
 
 
 def digest(code):
@@ -26,7 +45,7 @@ def encode(value):
 @lru_cache(maxsize=8)
 def _sqlite_schema(path):
     with closing(get_connection()) as conn:
-        for name in ("written_schema.sql", "enrol_schema.sql"):
+        for name in ("written_schema.sql", "enrol_schema.sql", "written_timing.sql", "written_review.sql"):
             conn.executescript(Path(__file__).with_name(name).read_text())
 
 
@@ -47,6 +66,8 @@ def _db(write=False):
                     for table in (
                         "written_exams",
                         "written_copies",
+                        "written_timing",
+                        "written_reviews",
                         "enrol_accounts",
                         "enrol_cohorts",
                         "enrol_owner",
@@ -74,10 +95,11 @@ def _unpack(row):
     return d
 
 
-def catalog():
+def catalog(*, include_disabled=False):
     with _db() as run:
         return [
             dict(r) for r in run("SELECT slug,title,minutes FROM written_exams ORDER BY title").fetchall()
+            if include_disabled or is_enabled(r["slug"])
         ]
 
 
@@ -101,9 +123,13 @@ def issue(slug, staff_code, login, limits):
         type(n) is not int or not 0 <= n <= 10000 for n in limits
     ):
         raise ExamError("La limite doit être comprise entre 0 et 10 000 mots.")
+    if not is_enabled(slug):
+        raise ExamError("Les nouveaux départs sont désactivés pour cet écrit.")
     token = secrets.token_urlsafe(18)
     with _db(True) as run:
         account = run("SELECT paper_key FROM enrol_accounts WHERE login=?", (login,)).fetchone()
+        if not account and timed(slug):
+            raise ExamError("Crée d’abord le compte du stagiaire et affecte l’écrit à sa promotion.")
         if account:
             from utils.enrolment import written_token
 
@@ -125,31 +151,51 @@ def issue(slug, staff_code, login, limits):
 
 
 def learner_copy(login, token):
-    # The answer key and unvalidated marks never leave this query before publication.
-    with _db() as run:
-        return _unpack(
-            run(
-                """
+    # Do not send internal corrections or private reviews to the candidate.
+    from utils import written_timing
+    login, hashed = login.strip().lower(), digest(token)
+    with _db(True) as run:
+        info = run("SELECT exam FROM written_copies WHERE login=? AND token_hash=?", (login, hashed)).fetchone()
+        if not info:
+            raise ExamError("Cette copie ou ce code ne correspond pas à cet accès.")
+        current = timed(info["exam"])
+        if current:
+            written_timing.expire_due(run, login=login, token_hash=hashed)
+        paper = _unpack(run(
+            """
             SELECT c.id,c.state,c.version,c.last_event,c.limits,c.answers,c.scratch,c.updated_at,
                    c.submitted_at,c.published_at,e.title,e.minutes,e.questions,e.slug,
                    CASE WHEN c.state='published' THEN c.marks END AS marks,
-                   CASE WHEN c.state='published' THEN e.correction END AS correction
+                   CASE WHEN c.state='published' AND ?=0 THEN e.correction END AS correction
             FROM written_copies c JOIN written_exams e ON e.slug=c.exam
-            WHERE c.login=? AND c.token_hash=?""",
-                (login.strip().lower(), digest(token)),
-            ).fetchone()
-        )
+            WHERE c.login=? AND c.token_hash=?""" + (
+                " FOR SHARE OF c" if current and get_database_mode() == "postgres" else ""
+            ),
+            (int(current), login, hashed),
+        ).fetchone())
+        if current:
+            written_timing.enrich(run, paper)
+            if paper["state"] == "published":
+                paper["opinion"] = paper["marks"].pop("_opinion")
+        return paper
 
 
 def _validate_texts(values, count):
     if not isinstance(values, dict) or any(
         k not in {str(n) for n in range(1, count + 1)} or not isinstance(v, str) or len(v) > 120000
+        or "\x00" in v or any(0xD800 <= ord(c) <= 0xDFFF for c in v)
         for k, v in values.items()
     ):
         raise ExamError("La saisie doit contenir du texte pour les questions de cette copie.")
 
 
 def save_copy(login, token, event):
+    with _db() as run:
+        source = run("SELECT exam FROM written_copies WHERE login=? AND token_hash=?",
+                     (login.strip().lower(), digest(token))).fetchone()
+    if source and timed(source["exam"]):
+        from utils.written_timing import save
+        return save(login, token, event)
     paper = learner_copy(login, token)
     if not isinstance(event, dict) or event.get("copy") != paper["id"]:
         raise ExamError("La saisie ne correspond pas à cette copie.")
@@ -196,7 +242,18 @@ def save_copy(login, token, event):
             raise ExamError("La copie a changé. Recharge la version enregistrée avant de poursuivre.")
 
 
+def _close_due(slug, staff_code):
+    if timed(slug):
+        from utils.written_timing import expire_due
+        with _db(True) as run:
+            if not run("SELECT 1 FROM written_exams WHERE slug=? AND staff_hash=?",
+                       (slug, digest(staff_code))).fetchone():
+                raise ExamError("Accès formateur requis pour cette épreuve.")
+            expire_due(run, slug=slug)
+
+
 def submissions(slug, staff_code):
+    _close_due(slug, staff_code)
     with _db() as run:
         return [
             dict(r)
@@ -211,19 +268,31 @@ def submissions(slug, staff_code):
 
 
 def staff_copy(slug, staff_code, copy_id):
+    _close_due(slug, staff_code)
     with _db() as run:
-        return _unpack(
+        paper = _unpack(
             run(
                 """
-           SELECT c.id,c.login,c.state,c.version,c.answers,c.marks,c.submitted_at,c.published_at
+           SELECT c.id,c.login,c.state,c.version,c.answers,c.limits,c.marks,c.submitted_at,c.published_at
            FROM written_copies c JOIN written_exams e ON e.slug=c.exam
            WHERE e.slug=? AND e.staff_hash=? AND c.id=? AND c.state IN ('submitted','published')""",
                 (slug, digest(staff_code), copy_id),
             ).fetchone()
         )
+        if timed(slug):
+            state = run("SELECT started_at,deadline,submission_mode FROM written_timing WHERE copy_id=?",
+                        (copy_id,)).fetchone()
+            if not state:
+                raise ExamError("Horloge introuvable pour la copie remise.")
+            paper.update(dict(state))
+            if paper["state"] == "published":
+                paper["opinion"] = paper["marks"].pop("_opinion")
+        return paper
 
 
 def grade(slug, staff_code, copy_id, version, marks, publish=False):
+    if timed(slug):
+        raise ExamError("Utilise la revue par critère avant de publier cet écrit.")
     exam = staff_exam(slug, staff_code)
     if not isinstance(marks, dict) or set(marks) != {str(q["number"]) for q in exam["questions"]}:
         raise ExamError("Vérifie la grille de notation.")

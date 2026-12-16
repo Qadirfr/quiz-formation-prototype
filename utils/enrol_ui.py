@@ -29,6 +29,10 @@ def _settings(group):
     selected = json.loads(group["activities"]) if group else ["pre"]
     for item in selected:
         labels.setdefault(item, item)
+    if any(k.startswith("written:cdpo-red-") for k in labels):
+        st.caption("Écrits chronométrés : le dernier jour fixe la limite pour commencer. "
+                   "Une copie démarrée conserve ses 3 h, même après minuit. "
+                   "Retirer une activité ou désactiver le compte interrompt l’accès.")
     with st.form(key):
         if not group:
             name = st.text_input("Nom de la promotion", max_chars=120)

@@ -117,11 +117,28 @@ def account(login, *, code=None, revision=None, day=None):
     elif revision != data["revision"]:
         return None
     now = (day or today()).isoformat()
-    if now > data["results_until"]:
+    from utils import written_exam
+    assigned = set(json.loads(data["activities"]))
+    activities = assigned if data["starts"] <= now <= data["exams_until"] else set()
+    special = {key for key in assigned if key.startswith("written:cdpo-red-")}
+    unavailable = {
+        key for key in special
+        if key not in activities or not written_exam.is_enabled(key.split(":", 1)[1])
+    }
+    # The deadline for starting an exam must not shorten a running paper.
+    if unavailable and now >= data["starts"]:
+        from utils.written_timing import active_slugs, expire_due
+        with _db(True) as run:
+            expire_due(run, login=data["login"])
+            active = {"written:" + slug for slug in active_slugs(run, data["login"])}
+        activities = (activities - unavailable) | (unavailable & active)
+    else:
+        activities = activities - unavailable
+    if now > data["results_until"] and not activities:
         return None
-    data["activities"] = (
-        set(json.loads(data["activities"])) if data["starts"] <= now <= data["exams_until"] else set()
-    )
+    if now > data["results_until"]:
+        data["continuation_only"] = True
+    data["activities"] = activities
     return data
 
 
@@ -135,11 +152,20 @@ def written_token(account, slug):
     return hmac.new(bytes.fromhex(account["paper_key"]), slug.encode(), hashlib.sha256).hexdigest()
 
 
+def _refresh_account(current):
+    return account(current["login"], revision=current["revision"])
+
+
 def open_paper(account, slug):
     from utils import written_exam
 
     if "written:" + slug not in account["activities"]:
         raise ValueError("Épreuve fermée.")
+    if written_exam.timed(slug):
+        fresh = _refresh_account(account)
+        if not fresh or "written:" + slug not in fresh["activities"]:
+            raise ValueError("Épreuve fermée ou invitation inactive.")
+        account = fresh
     code = written_token(account, slug)
     try:
         return written_exam.learner_copy(account["login"], code), code
@@ -161,6 +187,14 @@ def open_paper(account, slug):
 def returned_papers(account):
     from utils import written_exam
 
+    current = _refresh_account(account)
+    if not current or today().isoformat() > current["results_until"]:
+        return []
+    account = current
+    if any(item.startswith("written:cdpo-red-") for item in account["activities"]):
+        from utils.written_timing import expire_due
+        with _db(True) as run:
+            expire_due(run, login=account["login"])
     with _db() as run:
         rows = run(
             "SELECT exam,token_hash FROM written_copies WHERE login=? AND state IN ('submitted','published')",

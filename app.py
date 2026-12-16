@@ -2341,7 +2341,7 @@ def login_screen() -> None:
 
     if st.query_params.get("epreuve") == "ecrit":
         st.subheader("Examen écrit CDPO")
-        st.caption("Connecte-toi comme apprenant, puis saisis ton code personnel de copie.")
+        st.caption("Utilise ton identifiant et ton code d’invitation. Les écrits de ta promotion apparaîtront dans « Examen écrit ».")
     pilot_link = st.query_params.get("pilote") == "cdpo"
     if pilot_link:
         st.subheader("CDPO Pre-assessment · Test apprenant")
@@ -6988,6 +6988,10 @@ def learner_app(account=None) -> None:
         if st.button("Déconnexion", key="qa_v22_13_nav_logout", width="stretch"):
             logout()
 
+    if account and account.get("continuation_only"):
+        # The short extension for an ongoing paper does not reopen any other results.
+        written_ui.learner_exam(learner, account)
+        return
     resume = bool(account) and quiz_progress.enabled()
     if (resume and learner_page == "Passer un quiz / s’entraîner"
             and resume_ui.run(learner["id"], account["activities"], evaluate_answer,

@@ -154,3 +154,37 @@ def test_streamlit_invite_login_and_revoke(login_app):
     next(b for b in staff.button if b.label == "Désactiver l’accès").click().run()
     learner.run()
     assert not learner.exception and learner.text_input(key="login_learner_email")
+
+
+def test_new_writtens_in_actual_login_shell(login_app, monkeypatch):
+    """Affiliation via the existing app, not an independent prototype login."""
+    from utils import written_catalog
+    import os
+    import secrets
+    if not os.getenv("CDPO_DOSSIER"):
+        pytest.skip("External dossier required")
+    monkeypatch.setenv("CDPO_RECETTE", "1")
+    monkeypatch.setenv("CDPO_WRITTEN_ENABLED", "02,03")
+    monkeypatch.setenv("QUIZ_RESUME_ENABLED", "1")
+    staff_code = secrets.token_urlsafe(27)
+    slugs = written_catalog.import_exams(os.environ["CDPO_DOSSIER"], staff_code)
+    db.cohort_settings("Essai", db.today(), db.today(), db.today(),
+                       ["written:" + slug for slug in slugs], 1)
+    invitation = db.invite("Participante", "test-cdpo", "Essai")
+    trainee = login_app()
+    trainee.text_input(key="login_learner_email").input("test-cdpo")
+    trainee.text_input(key="login_learner_code").input(invitation)
+    next(b for b in trainee.button if b.label == "Entrer comme apprenant").click().run()
+    assert not trainee.exception and len(next(s for s in trainee.selectbox if s.label=="Mon épreuve").options) == 2
+    next(b for b in trainee.button if b.label == "Démarrer les 3 heures").click().run()
+    assert not trainee.exception and len(trainee.get("component_instance")) == 1
+    staff = login_app()
+    staff.text_input(key="login_trainer_password").input("trainer-ui-only")
+    next(b for b in staff.button if b.label == "Entrer comme formateur").click().run()
+    next(r for r in staff.radio if r.label == "Espace de travail").set_value("Copies à corriger").run()
+    next(t for t in staff.text_input if t.label == "Code formateur de l’épreuve").input(staff_code)
+    next(b for b in staff.button if b.label == "Accéder aux copies").click().run()
+    assert not staff.exception and any("Aucune copie remise" in i.value for i in staff.info)
+    db.change_access("test-cdpo", 1, "disable")
+    trainee.run()
+    assert not trainee.exception and trainee.text_input(key="login_learner_email")

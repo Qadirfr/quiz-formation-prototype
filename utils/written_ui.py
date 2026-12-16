@@ -17,6 +17,11 @@ EDITOR = components.declare_component(
 )
 
 
+TIMED_EDITOR = components.declare_component(
+    "written_timed_editor", path=str(Path(__file__).with_name("written_timed_widget"))
+)
+
+
 def _date(value):
     dt = datetime.fromisoformat(str(value))
     if dt.tzinfo is None:
@@ -65,7 +70,110 @@ def _access(learner, nested=False):
     return [(db.learner_copy(email, code), code) for code in tokens.values()]
 
 
+def _new_report(paper):
+    from utils.written_receipt import domains, OPINION, printable
+    scores = domains(paper)
+    st.metric("Note publiée", f"{sum(x for x, _ in scores.values()):g} / 75")
+    for col, (name, (score, maximum)) in zip(st.columns(len(scores)), scores.items()):
+        col.metric(name, f"{score:g} / {maximum}")
+        col.progress(min(1., score / maximum))
+    for k, label in OPINION.items():
+        st.markdown(f"**{label}**")
+        st.text(paper["opinion"][k])
+    st.download_button("Télécharger le bilan imprimable", printable(paper, result=True),
+                       file_name=f"bilan-{paper['id']}.html", mime="text/html", on_click="ignore")
+    for q in paper["questions"]:
+        n = str(q["number"])
+        mark = paper["marks"][n]
+        with st.expander(f"Q{n} · {q['title']} · {mark['score']:g} / {q['points']}"):
+            st.text(q["task"])
+            st.markdown("**Ta réponse**")
+            st.text(paper["answers"].get(n) or "Sans réponse")
+            st.markdown("**Retour du formateur**")
+            st.text(mark["comment"] or "—")
+            for c in mark["criteria"]:
+                st.text(f"{c['points']:g}/{c['max_points']} · {c['label']}")
+                if c["justification"]:
+                    st.text(c["justification"])
+
+
+@st.fragment
+def _timed_editor(account, token, paper):
+    """A keystroke batch refreshes only this fragment, not the entire application."""
+    from utils import written_timing
+    copy_id = paper["id"]
+    widget_key = "written_timed_editor_" + copy_id
+    event = st.session_state.get(widget_key)
+    login = account["login"]
+    failure = None
+    if isinstance(event, dict) and event.get("event"):
+        if event.get("copy") != copy_id:
+            st.error("Cette action ne correspond pas à la copie ouverte.")
+            return
+        try:
+            fresh = enrolment.account(login, revision=account["revision"])
+            if not fresh or "written:" + paper["slug"] not in fresh["activities"]:
+                st.rerun()
+            try:
+                written_timing.save(login, token, event)
+            except db.ExamError as exc:
+                failure = {"id": event["event"], "message": str(exc)}
+            paper = db.learner_copy(login, token)
+            if paper["state"] != "draft":
+                st.rerun()
+        except (sqlite3.OperationalError, psycopg.OperationalError):
+            failure = {"id": event["event"], "retry": True,
+                       "message": "Sauvegarde non confirmée. Conserve cet onglet ouvert et télécharge ta sauvegarde privée."}
+    public = {k: paper[k] for k in ("id", "questions", "limits", "answers", "scratch",
+              "version", "last_event", "started_at", "server_now", "deadline", "flags", "filter", "position")}
+    public.update(updated_at=str(paper["updated_at"]), subject_hash=paper["questions"][0]["subject_hash"],
+                  exam_id=paper["questions"][0]["exam_id"])
+    TIMED_EDITOR(paper=public, failure=failure, key=widget_key, default=None)
+
+
+def _timed_exam(account, token, paper):
+    from utils import written_timing
+    if paper["state"] != "draft":
+        from utils.written_receipt import final_copy, printable
+        mode = "Temps écoulé · remise automatique" if paper["submission_mode"] == "timeout" else "Remise confirmée"
+        count = sum(bool(a.strip()) for a in paper["answers"].values())
+        st.success(f"{mode} le {_date(paper['submitted_at'])} · {count} réponses sur 12 · Copie verrouillée.")
+        st.caption("Ta copie est enregistrée chez le formateur. Les brouillons et les repères en sont exclus.")
+        a, b = st.columns(2)
+        a.download_button("Télécharger la copie JSON", json.dumps(final_copy(paper), ensure_ascii=False, indent=2),
+                          file_name=f"COPIE_{paper['id']}.json", mime="application/json", on_click="ignore")
+        b.download_button("Copie lisible et imprimable", printable(paper),
+                          file_name=f"LECTURE_{paper['id']}.html", mime="text/html", on_click="ignore")
+        if paper["state"] == "published":
+            report(paper)
+        else:
+            st.info("En attente de correction.")
+        return
+    if paper["started_at"] is None:
+        with st.container(border=True):
+            st.markdown("**12 questions rédactionnelles · 75 points · 180 minutes**")
+            st.write("Le temps démarre uniquement au clic. Prévois 9 minutes pour relire. "
+                     "Le décompte continue en cas de déconnexion.")
+            st.write("Ta progression est sauvegardée automatiquement. Tu peux aussi exporter et reprendre "
+                     "une sauvegarde de travail privée sur cette même copie avant la fin des 3 heures.")
+            st.write("Pour remettre ta copie, réponds aux 12 questions. À l’échéance, seules les réponses "
+                     "enregistrées sont remises, même incomplètes. Les brouillons restent privés.")
+            if any(paper["limits"]):
+                st.caption("Limites de mots : " + " · ".join(f"Q{i} : {n}" for i, n in enumerate(paper["limits"], 1) if n))
+            if st.button("Démarrer les 3 heures", type="primary", key="written_start_" + paper["id"]):
+                try:
+                    written_timing.start(account["login"], token)
+                except db.ExamError as exc:
+                    st.error(str(exc))
+                else:
+                    st.rerun()
+        return
+    _timed_editor(account, token, paper)
+
+
 def report(paper):
+    if paper.get("opinion"):
+        return _new_report(paper)
     qs = paper["questions"]
     total = sum(paper["marks"][str(q["number"])]["score"] for q in qs)
     maximum = sum(q["points"] for q in qs)
@@ -85,15 +193,21 @@ def report(paper):
 def learner_exam(learner, account=None):
     st.subheader("Examen écrit")
     if account:
-        exams = {r["slug"]: r for r in db.catalog() if "written:" + r["slug"] in account["activities"]}
+        exams = {r["slug"]: r for r in db.catalog(include_disabled=True) if "written:" + r["slug"] in account["activities"]}
         if not exams:
             st.info("Aucune épreuve écrite ouverte pour ta promotion.")
             return
         slug = st.selectbox("Mon épreuve", list(exams), format_func=lambda k: exams[k]["title"])
-        paper, token = enrolment.open_paper(account, slug)
+        try:
+            paper, token = enrolment.open_paper(account, slug)
+        except ValueError as exc:
+            st.warning(str(exc))
+            return
         copy_id = paper["id"]
     else:
         for exam in db.catalog():
+            if db.timed(exam["slug"]):
+                continue
             st.caption(f"{exam['title']} · {exam['minutes']//60} h indicatives")
         unlocked = _access(learner)
         if not unlocked:
@@ -105,6 +219,11 @@ def learner_exam(learner, account=None):
         )
         paper, token = by_id[copy_id]
     st.markdown(f"### {paper['title']}")
+    if db.timed(paper["slug"]):
+        if not account:
+            st.warning("Cette épreuve nécessite une invitation individuelle.")
+            return
+        return _timed_exam(account, token, paper)
     qs = paper["questions"]
     st.caption(
         f"{len(qs)} questions · {sum(q['points'] for q in qs)} points · durée indicative de {paper['minutes']} minutes"
@@ -201,7 +320,7 @@ def progress(paper):
 
 def trainer():
     st.subheader("Copies à corriger")
-    exams = {r["slug"]: r for r in db.catalog()}
+    exams = {r["slug"]: r for r in db.catalog(include_disabled=True)}
     if not exams:
         st.info("Aucune épreuve écrite préparée.")
         return
@@ -223,6 +342,10 @@ def trainer():
     code = st.session_state[passkey]
     exam = db.staff_exam(slug, code)
     qs = exam["questions"]
+    if db.timed(slug):
+        st.caption("Écrit chronométré · 3 h dès le démarrage · 75 points. Affecte l’épreuve dans Mes stagiaires → Calendrier et activités ouvertes.")
+        if not db.is_enabled(slug):
+            st.warning("Nouveaux départs désactivés. Les copies déjà démarrées conservent leur échéance.")
     with st.expander("Préparer une copie pour un stagiaire"):
         with st.form("written_invite_" + slug):
             login = st.text_input("Identifiant de connexion du stagiaire")
@@ -234,7 +357,7 @@ def trainer():
                 )
                 for i, q in enumerate(qs)
             ]
-            create = st.form_submit_button("Créer le code personnel")
+            create = st.form_submit_button("Enregistrer les limites" if db.timed(slug) else "Créer le code personnel")
         if create:
             try:
                 token = db.issue(slug, code, login, limits)
@@ -260,6 +383,25 @@ def trainer():
         format_func=lambda i: f"{roster[i]['login']} · {_date(roster[i]['submitted_at'])} · {statuses[roster[i]['state']]}",
     )
     paper = db.staff_copy(slug, code, ident)
+    if db.timed(slug):
+        from utils import written_review_ui, written_exchange
+        st.download_button("Exporter la copie remise (JSON)",
+            json.dumps(written_exchange.make_copy(exam["correction"]["subject"], paper), ensure_ascii=False, indent=2),
+            file_name=f"COPIE_{ident}.json", mime="application/json", on_click="ignore")
+        exceeded = [str(n) for n, cap in enumerate(paper["limits"], 1)
+                    if cap and len(paper["answers"].get(str(n), "").split()) > cap]
+        if exceeded:
+            st.warning("Remise à échéance : texte intégral conservé au-delà de la limite pour Q" + ", Q".join(exceeded))
+        if paper["state"] == "published":
+            st.success("Correction publiée.")
+            from utils import written_review
+            grid = written_review.read(slug, code, ident)
+            st.download_button("Exporter la grille interne", json.dumps(written_review.export_grid(exam, grid), ensure_ascii=False),
+                               file_name=f"VALIDEE_{ident}.json", mime="application/json", on_click="ignore")
+            report(dict(paper, questions=qs, title=exam["title"]))
+        else:
+            written_review_ui.render(exam, code, paper)
+        return
     export = {
         "examen": exam["title"],
         "copie": ident,

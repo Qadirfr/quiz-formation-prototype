@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CDPO · Épreuve rédactionnelle</title>
+  <link rel="stylesheet" href="exam.css">
+</head>
+<body>
+  <header>
+    <div>
+      <span class="brand">QA <em>SERVICES</em></span>
+      <small id="brand">Épreuve rédactionnelle</small>
+      <small id="timeLabel" class="push" aria-live="polite">Temps restant</small>
+      <span id="clock" role="timer" aria-labelledby="timeLabel">–:–:–</span>
+      <button id="mob" class="mini" aria-controls="side" aria-expanded="false" hidden>Parcours</button>
+    </div>
+  </header>
+  <main>
+    <div id="fileAlert" role="alert"></div>
+    <div id="alert" role="alert"></div>
+    <div id="recovery" class="row"></div>
+    <div id="work" class="row" hidden>
+      <small id="sync" role="status"></small>
+      <button id="save" class="mini">Enregistrer maintenant</button>
+      <button id="backup" class="mini push">Sauvegarde de travail</button>
+      <button id="resumeFile" class="mini">Reprendre une sauvegarde</button>
+      <input id="backupFile" type="file" accept=".json,application/json" hidden>
+    </div>
+    <div id="view"></div>
+  </main>
+  <dialog id="dialog" aria-labelledby="dialogTitle" aria-describedby="dialogText">
+    <h2 id="dialogTitle"></h2>
+    <p id="dialogText"></p>
+    <div class="actions">
+      <button id="cancel" autofocus>Annuler</button>
+      <button id="accept" class="primary">Confirmer</button>
+    </div>
+  </dialog>
+  <script src="exam.js"></script>
+</body>
+</html>

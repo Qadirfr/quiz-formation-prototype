@@ -60,6 +60,13 @@ def button(scope, name):
     return scope.get_by_role("button", name=name, exact=not isinstance(name, re.Pattern)).first
 
 
+def check_read_only(page):
+    check(page.locator('[data-testid="stDownloadButton"]').count() == 0)
+    for label in ("Télécharger la copie JSON", "Exporter la copie remise (JSON)",
+                  "Copie lisible et imprimable", "Télécharger le bilan imprimable"):
+        check(not button(page, label).count())
+
+
 def eventually(page, predicate, timeout=10):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -246,15 +253,8 @@ class Run:
         check([row["answers"][str(i)] for i in range(1, 13)] == self.answers)
         p.locator("iframe").first.wait_for(state="detached")
         check(not self.errors)
-        for label in ("Télécharger la copie JSON", "Copie lisible et imprimable"):
-            with p.expect_download() as downloaded:
-                button(p, label).click()
-            exported = downloaded.value.path().read_text()
-            check(not any(item in exported for item in (self.scratch, self.staff, self.token)))
-            if label.endswith("JSON"):
-                final = json.loads(exported)
-                check(final["schema"] == "qa.cdpo.copie.v1")
-                check([item["answer"] for item in final["answers"]] == self.answers)
+        p.get_by_text(re.compile("Remise confirmée")).first.wait_for()
+        check_read_only(p)
         p.close()
         self.results(0)
 
@@ -262,14 +262,12 @@ class Run:
         p = self.visit("results")
         p.get_by_text("Bilans disponibles : " + str(count), exact=True).wait_for()
         if count:
-            with p.expect_download() as downloaded:
-                button(p, "Télécharger le bilan imprimable").click()
-            html = downloaded.value.path().read_text()
-            check(not any(item in html for item in (self.scratch, self.staff, self.private_note, self.token)))
+            p.get_by_text(re.compile(r"^Q12 ·")).first.wait_for()
             metrics = p.locator('[data-testid="stMetricValue"]').all_inner_texts()
             wanted = ["57 / 75", "22.75 / 30", "12.25 / 15", "22 / 30"] if self.number == "02" else [
                 "0 / 75", "0 / 30", "0 / 15", "0 / 30"]
             check(metrics == wanted)
+        check_read_only(p)
         check(not self.errors)
         p.close()
 
@@ -277,9 +275,9 @@ class Run:
         p = self.visit("trainer")
         selector = p.get_by_role("combobox").first
         selector.wait_for()
-        if self.number == "03":
-            selector.click()
-            p.get_by_role("option").filter(has_text=self.title).first.click()
+        selector.click()
+        p.get_by_role("option").filter(has_text=self.title).first.click()
+        check_read_only(p)
         p.get_by_label("Code formateur de l’épreuve", exact=True).fill(self.staff)
         button(p, "Accéder aux copies").click()
         return p
@@ -287,6 +285,18 @@ class Run:
     def trainer(self):
         stage("R09 · vérification et export de la demande")
         p = self.instructor()
+        for label in ("Exporter la copie remise (JSON)", "Copie lisible et imprimable"):
+            with p.expect_download() as downloaded:
+                button(p, label).click()
+            exported = downloaded.value.path().read_text(encoding="utf-8")
+            check(not any(item in exported for item in (self.scratch, self.staff, self.token)))
+            if label.endswith("(JSON)"):
+                final = json.loads(exported)
+                check(final["schema"] == "qa.cdpo.copie.v1")
+                check([item["answer"] for item in final["answers"]] == self.answers)
+            else:
+                check(exported.count("<blockquote>") == 12)
+        check(not button(p, "Télécharger le bilan imprimable").count())
         button(p, "Échanges avec le Coach").click()
         p.get_by_text("Relire les réponses et préparer la demande", exact=True).first.click()
         p.get_by_text(re.compile("J.ai relu les 12 réponses")).first.click()
@@ -350,7 +360,17 @@ class Run:
         eventually(p, lambda: self.paper()["state"] == "published")
         total = sum(v["score"] for v in self.paper()["marks"].values())
         check(total == (57 if self.number == "02" else 0))
+        with p.expect_download() as downloaded:
+            button(p, "Télécharger le bilan imprimable").click()
+        html = downloaded.value.path().read_text(encoding="utf-8")
+        check("Bilan ·" in html and not any(item in html for item in (
+            self.scratch, self.staff, self.private_note, self.token)))
         self.results(1)
+        check(not self.errors)
+        p.close()
+        p = self.visit()
+        p.get_by_text(re.compile(r"^Q12 ·")).first.wait_for()
+        check_read_only(p)
         check(not self.errors)
         p.close()
 

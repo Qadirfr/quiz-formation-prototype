@@ -12,6 +12,66 @@ from utils import enrolment as users, written_exam as db, written_review as revi
 from utils import written_catalog, written_receipt, written_timing as clock
 
 
+def test_archive_labels_only_change_trainer_display():
+    from utils.written_labels import trainer_labels
+    rows = [{"slug": slug, "title": title} for slug, title in (
+        ("cdpo-ecrit-02-v1", "Premier"), ("cdpo-ecrit-03-v1", "Second"),
+        ("cdpo-red-02-test", "Actuel"), ("another-course", "Autre"))]
+    original = deepcopy(rows)
+    labels = trainer_labels(rows)
+    assert list(labels.items()) == [
+        ("cdpo-red-02-test", "Actuel"), ("another-course", "Autre"),
+        ("cdpo-ecrit-02-v1", "Archive · Premier"), ("cdpo-ecrit-03-v1", "Archive · Second")]
+    assert rows == original
+
+
+@pytest.mark.parametrize("mode", ["manual", "timeout"])
+def test_receipt_downloads_are_trainer_only(mode):
+    """Public CI: exercise both screens with fictional data, no backend or private lot."""
+    from streamlit.testing.v1 import AppTest
+
+    questions = [dict(number=i, title=f"Cas {i}", context="Exposé fictif", task="Question",
+                      domain="A", points=10 if i in (1, 6, 8) else 5,
+                      exam_id="test", subject_hash="a"*64, question_id=f"q{i}") for i in range(1, 13)]
+    subject = dict(exam_id="test", subject_hash="a"*64, questions=[
+        dict(case_id=q["question_id"], max_points=q["points"]) for q in questions])
+    exam = dict(title="Fictif", questions=questions, correction={"subject": subject})
+    paper = dict(id="test-paper", state="submitted", started_at=1735689600, deadline=1735700400,
+                 submitted_at="2025-01-01T03:00:00+00:00", submission_mode=mode,
+                 answers={str(i): "Réponse test" for i in range(1, 13)})
+
+    def screen(view):
+        app = AppTest.from_string("""
+import streamlit as st
+from utils import written_ui as ui
+exam, paper, view = st.session_state["fixture"]
+if view == "trainer":
+    ui._trainer_exports(exam, paper)
+elif view == "results":
+    ui.report(dict(paper, title=exam["title"], questions=exam["questions"]))
+else:
+    ui._timed_exam({}, "", dict(paper, title=exam["title"], questions=exam["questions"]))
+""", default_timeout=20)
+        app.session_state["fixture"] = (exam, paper, view)
+        app.run()
+        assert not app.exception
+        return app
+
+    pending = screen("learner")
+    assert "Copie verrouillée" in pending.success[0].value
+    assert pending.info[0].value == "En attente de correction."
+    assert not pending.get("download_button")
+    assert len(screen("trainer").get("download_button")) == 2
+    paper.update(state="published", opinion=dict.fromkeys(written_receipt.OPINION, "Avis"),
+                 marks={str(i): dict(score=1, comment="Retour", criteria=[]) for i in range(1, 13)})
+    for view in ("learner", "results"):
+        page = screen(view)
+        assert not page.get("download_button")
+        assert page.metric[0].value == "12 / 75"
+        assert len(page.expander) == 12
+    assert len(screen("trainer").get("download_button")) == 3
+
+
 @pytest.fixture(params=["02", "03"])
 def case(request, monkeypatch, tmp_path):
     if not os.environ.get("CDPO_DOSSIER"):
@@ -219,3 +279,4 @@ def test_app_shell_results_are_private_until_publication(case, request):
     next(r for r in app.radio if r.label=="Affichage").set_value("Vue par tentative").run()
     assert not app.exception and len(next(s for s in app.selectbox if s.label=="Choisir une tentative à afficher").options)==1
     assert any(m.label=="Note publiée" for m in app.metric)
+    assert not app.get("download_button")

@@ -2,6 +2,7 @@ from datetime import date, timedelta
 import json
 import streamlit as st
 from utils import enrolment as db, written_exam
+from utils.written_labels import trainer_labels
 from utils.database import list_saved_quizzes
 from utils.session_db import list_training_sessions
 from urllib.parse import urlsplit
@@ -16,8 +17,8 @@ def activity_labels():
     ):
         for row in rows:
             labels[f"{kind}:{row['id']}"] = f"{prefix} · {row['title']} (n° {row['id']})"
-    for exam in written_exam.catalog():
-        labels["written:" + exam["slug"]] = "Écrit · " + exam["title"]
+    for slug, title in trainer_labels(written_exam.catalog()).items():
+        labels["written:" + slug] = "Écrit · " + title
     return labels
 
 

@@ -11,6 +11,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 from utils import enrolment, written_exam as db
+from utils.written_labels import trainer_labels
 
 EDITOR = components.declare_component(
     "written_exam_editor", path=str(Path(__file__).with_name("written_widget"))
@@ -71,7 +72,7 @@ def _access(learner, nested=False):
 
 
 def _new_report(paper):
-    from utils.written_receipt import domains, OPINION, printable
+    from utils.written_receipt import domains, OPINION
     scores = domains(paper)
     st.metric("Note publiée", f"{sum(x for x, _ in scores.values()):g} / 75")
     for col, (name, (score, maximum)) in zip(st.columns(len(scores)), scores.items()):
@@ -80,8 +81,6 @@ def _new_report(paper):
     for k, label in OPINION.items():
         st.markdown(f"**{label}**")
         st.text(paper["opinion"][k])
-    st.download_button("Télécharger le bilan imprimable", printable(paper, result=True),
-                       file_name=f"bilan-{paper['id']}.html", mime="text/html", on_click="ignore")
     for q in paper["questions"]:
         n = str(q["number"])
         mark = paper["marks"][n]
@@ -134,16 +133,10 @@ def _timed_editor(account, token, paper):
 def _timed_exam(account, token, paper):
     from utils import written_timing
     if paper["state"] != "draft":
-        from utils.written_receipt import final_copy, printable
         mode = "Temps écoulé · remise automatique" if paper["submission_mode"] == "timeout" else "Remise confirmée"
         count = sum(bool(a.strip()) for a in paper["answers"].values())
         st.success(f"{mode} le {_date(paper['submitted_at'])} · {count} réponses sur 12 · Copie verrouillée.")
         st.caption("Ta copie est enregistrée chez le formateur. Les brouillons et les repères en sont exclus.")
-        a, b = st.columns(2)
-        a.download_button("Télécharger la copie JSON", json.dumps(final_copy(paper), ensure_ascii=False, indent=2),
-                          file_name=f"COPIE_{paper['id']}.json", mime="application/json", on_click="ignore")
-        b.download_button("Copie lisible et imprimable", printable(paper),
-                          file_name=f"LECTURE_{paper['id']}.html", mime="text/html", on_click="ignore")
         if paper["state"] == "published":
             report(paper)
         else:
@@ -318,13 +311,31 @@ def progress(paper):
     return summary, details
 
 
+def _trainer_exports(exam, paper):
+    """Only for a staff-authorized copy. Both HTML files include the full exam."""
+    from utils import written_exchange
+    from utils.written_receipt import printable
+
+    ident = paper["id"]
+    view = dict(paper, questions=exam["questions"], title=exam["title"])
+    with st.container(horizontal=True):
+        st.download_button("Exporter la copie remise (JSON)",
+            json.dumps(written_exchange.make_copy(exam["correction"]["subject"], paper), ensure_ascii=False, indent=2),
+            file_name=f"COPIE_{ident}.json", mime="application/json", on_click="ignore")
+        st.download_button("Copie lisible et imprimable", printable(view),
+            file_name=f"LECTURE_{ident}.html", mime="text/html", on_click="ignore")
+        if paper["state"] == "published":
+            st.download_button("Télécharger le bilan imprimable", printable(view, result=True),
+                file_name=f"bilan-{ident}.html", mime="text/html", on_click="ignore")
+
+
 def trainer():
     st.subheader("Copies à corriger")
-    exams = {r["slug"]: r for r in db.catalog(include_disabled=True)}
+    exams = trainer_labels(db.catalog(include_disabled=True))
     if not exams:
         st.info("Aucune épreuve écrite préparée.")
         return
-    slug = st.selectbox("Épreuve écrite", list(exams), format_func=lambda k: exams[k]["title"])
+    slug = st.selectbox("Épreuve écrite", list(exams), format_func=exams.__getitem__)
     passkey = "written_staff_" + slug
     if not st.session_state.get(passkey):
         with st.form("written_staff_unlock", clear_on_submit=True):
@@ -384,10 +395,8 @@ def trainer():
     )
     paper = db.staff_copy(slug, code, ident)
     if db.timed(slug):
-        from utils import written_review_ui, written_exchange
-        st.download_button("Exporter la copie remise (JSON)",
-            json.dumps(written_exchange.make_copy(exam["correction"]["subject"], paper), ensure_ascii=False, indent=2),
-            file_name=f"COPIE_{ident}.json", mime="application/json", on_click="ignore")
+        from utils import written_review_ui
+        _trainer_exports(exam, paper)
         exceeded = [str(n) for n, cap in enumerate(paper["limits"], 1)
                     if cap and len(paper["answers"].get(str(n), "").split()) > cap]
         if exceeded:

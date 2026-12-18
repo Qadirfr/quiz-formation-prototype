@@ -9,7 +9,7 @@ import streamlit as st
 from PIL import Image, ImageOps
 
 from utils import cdpo_preassessment as cdpo
-from utils import database, domain_player
+from utils import database, domain_player, qcm80
 from utils.choice_feedback import render_choice_feedback
 from utils.choice_labels import choice_labels
 from utils.generic_display_context import render_generic_context, with_generic_context
@@ -110,17 +110,30 @@ def _trainer_preview(quiz_id, evaluator):
     if (not info or info["quiz_id"] != quiz_id or (active and "quiz" not in info)
             or (not active and monotonic() - info["at"] > 30)):
         saved = database.load_quiz(quiz_id) or {}
-        info = dict(quiz_id=quiz_id, mode=domain_player.reader(saved),
+        mode = domain_player.reader(saved)
+        if qcm80.enabled() and qcm80.candidate(saved):
+            mode = "qcm80" if qcm80.compatible(saved) else "invalid"
+        info = dict(quiz_id=quiz_id, mode=mode,
                     count=len(saved.get("questions") or []), at=monotonic())
         if active:
             info["quiz"] = saved
         st.session_state[_PREVIEW] = info
     if not active:
         info.pop("quiz", None)
+        st.session_state.pop("_qcm80_preview", None)
     if info["mode"] == "invalid":
         st.warning("L’aperçu interactif est indisponible. Vérifie les modalités et la structure des questions.")
         return
-    if info["mode"] not in ("atelier", "classic"):
+    if info["mode"] == "qcm80":
+        try:
+            st.caption(f"Examen chronométré · {qcm80.minutes()} min · Correction après remise")
+        except ValueError as exc:
+            st.error(str(exc))
+            return
+        if not active and st.session_state.get(f"edit_quiz_{quiz_id}"):
+            st.caption("Ferme l’éditeur après avoir enregistré tes modifications pour tester les 80 questions.")
+            return
+    if info["mode"] not in ("atelier", "classic", "qcm80"):
         return
     if info["mode"] == "atelier":
         st.caption("Atelier interactif · Correction après chaque cas")
@@ -139,6 +152,9 @@ def _trainer_preview(quiz_id, evaluator):
     if info["mode"] == "atelier":
         from utils import atelier_ui
         closed = atelier_ui.render(info["quiz"], evaluator)
+    elif info["mode"] == "qcm80":
+        from utils import qcm80_ui
+        closed = qcm80_ui.preview(info["quiz"], full=True)
     else:
         closed = domain_player.render_trainer_preview(info["quiz"])
     if closed:
@@ -150,7 +166,7 @@ def _trainer_preview(quiz_id, evaluator):
             st.session_state[f"edit_quiz_{quiz_id}"] = True
             st.session_state[f"edit_question_{quiz_id}"] = closed["edit_index"]
         st.rerun()
-    return info["mode"] == "atelier"
+    return info["mode"] in ("atelier", "qcm80")
 
 
 def _workshop_confirmation(page, index, presentation, draft, form_key, show_preview):
@@ -217,7 +233,8 @@ def render_editor(quiz_id, render_generic, *, evaluator=None):
     if page.pop("saved", False):
         st.success("Modification enregistrée pour les prochaines tentatives.")
 
-    mode = domain_player.reader(quiz)
+    timed = qcm80.enabled() and qcm80.candidate(quiz)
+    mode = "classic" if timed else domain_player.reader(quiz)
     workshop = mode == "atelier"
     if workshop and page.get("preview", (index,))[0] != index:
         page.pop("preview")
@@ -289,7 +306,7 @@ def render_editor(quiz_id, render_generic, *, evaluator=None):
                 answer_indices = _structured_key_controls(question, form_key)
         else:
             answer_indices = render_generic_mark(question, form_key)
-        additions = [] if flat else addition_controls(question, form_key, pilot=is_pilot)
+        additions = [] if flat or timed else addition_controls(question, form_key, pilot=is_pilot)
         explanation = st.text_area("Explication du corrigé", value=question.get("explanation") or "",
                                    height=260 if workshop else None,
                                    key=form_key + "_explanation")
@@ -297,14 +314,17 @@ def render_editor(quiz_id, render_generic, *, evaluator=None):
             remediation = st.text_area("Pour progresser", value=question.get("remediation") or "",
                                        key=form_key + "_remediation")
         image = question.get("presentation_image") or {}
-        with st.expander("Illustration d’accompagnement", expanded=bool(image)):
-            if question.get("type") == "image_hotspots":
-                st.caption("L’illustration accompagne la consigne. Les zones de réponse se trouvent sur l’image de l’exercice.")
-            upload = st.file_uploader("Ajouter ou remplacer l’illustration (2 Mo maximum)",
-                                      type=["png", "jpg", "jpeg", "webp"], key=form_key + "_upload")
-            caption = st.text_input("Légende", value=image.get("caption", ""), key=form_key + "_caption")
-            alt = st.text_input("Texte alternatif", value=image.get("alt", ""), key=form_key + "_alt")
-            remove = bool(image) and st.checkbox("Retirer l’illustration", key=form_key + "_remove")
+        if timed and not image:
+            upload, remove, caption, alt = None, False, "", ""
+        else:
+            with st.expander("Illustration d’accompagnement", expanded=bool(image)):
+                if question.get("type") == "image_hotspots":
+                    st.caption("L’illustration accompagne la consigne. Les zones de réponse se trouvent sur l’image de l’exercice.")
+                upload = st.file_uploader("Ajouter ou remplacer l’illustration (2 Mo maximum)",
+                                          type=["png", "jpg", "jpeg", "webp"], key=form_key + "_upload")
+                caption = st.text_input("Légende", value=image.get("caption", ""), key=form_key + "_caption")
+                alt = st.text_input("Texte alternatif", value=image.get("alt", ""), key=form_key + "_alt")
+                remove = bool(image) and st.checkbox("Retirer l’illustration", key=form_key + "_remove")
         if workshop:
             preview = st.button("Aperçu stagiaire", key=form_key + "_preview")
             save = False
@@ -339,6 +359,12 @@ def render_editor(quiz_id, render_generic, *, evaluator=None):
             changes = dict(labels=edited_labels if labels else None, response_edits=response_edits,
                            answer_indices=answer_indices, feedback_edits=feedback_edits, additions=additions)
             draft = update_responses(presentation, pilot=is_pilot, atelier=workshop, **changes)
+            if timed:
+                proposed = list(questions)
+                proposed[index] = draft
+                if not qcm80.compatible({**quiz, "questions": proposed}):
+                    raise ValueError("Le QCM chronométré attend trois choix visibles, une seule bonne "
+                                     "réponse et aucun fichier image. Aucune modification enregistrée.")
             if preview:
                 page["preview"] = index, draft
                 if workshop:

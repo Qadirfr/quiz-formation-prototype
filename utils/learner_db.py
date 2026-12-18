@@ -347,7 +347,7 @@ def start_or_resume_learner_attempt(learner_id, quiz_title):
         return int(attempt_id)
 
 
-def submit_graded_attempt(attempt_id, learner_id, quiz_title, results, level_for_percentage, *, revision=None):
+def submit_graded_attempt(attempt_id, learner_id, quiz_title, results, level_for_percentage, *, revision=None, timed=False):
     """Enregistre le bilan et toutes ses réponses dans une même transaction."""
     init_learner_db()
     pg = _pg()
@@ -364,7 +364,7 @@ def submit_graded_attempt(attempt_id, learner_id, quiz_title, results, level_for
         if row["finished_at"] is None:
             if revision is not None:
                 from utils.quiz_progress import before_finish
-                before_finish(conn, learner_id, attempt_id, revision)
+                before_finish(conn, learner_id, attempt_id, revision, timed=timed)
             values = [_answer_values(attempt_id=attempt_id, **{
                 k: v for k, v in item.items() if k != "scorable"
             }) for item in results]

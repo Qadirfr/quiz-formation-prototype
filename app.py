@@ -66,7 +66,11 @@ from utils.visual_templates import (
 from utils.export_utils import quiz_to_csv_bytes, quiz_to_json_bytes, quiz_to_markdown, quiz_to_markdown_bytes
 from utils.file_reader import clean_training_text, read_uploaded_file
 from utils import cdpo_preassessment as cdpo
-from utils import domain_player, quiz_progress, resume_ui
+from utils import domain_player, quiz_progress, resume_ui, qcm80
+from utils.choice_evaluation import (
+    evaluate_choice, get_feedback_for_label, is_single_choice_correct, normalize_answer,
+    normalize_text, option_label, recommendation_from_percentage, resolve_answer_label_and_text,
+)
 from utils.quiz_presentation import render_presentation_image
 from utils.learner_db import (
     get_learner_attempt,
@@ -602,6 +606,9 @@ def _v23_1_init_databases_once():
     return True
 
 _v23_1_init_databases_once()
+if qcm80.enabled() and quiz_progress.enabled():
+    from utils import qcm80_expiry
+    qcm80_expiry.start()
 
 PILOT_CODE = (get_setting("QUIZ_LEARNER_CODE") or "").strip()
 
@@ -652,98 +659,11 @@ def logout() -> None:
     st.rerun()
 
 
-def normalize_text(value: Any) -> str:
-    text = "" if value is None else str(value)
-    text = text.strip().lower()
-    text = unicodedata.normalize("NFKD", text)
-    text = "".join(ch for ch in text if not unicodedata.combining(ch))
-    text = re.sub(r"[^a-z0-9]+", " ", text)
-    return re.sub(r"\s+", " ", text).strip()
-
-
-def normalize_answer(value: Any) -> str:
-    return normalize_text(value)
-
-
 def parse_json_text(value: str) -> Any:
     try:
         return json.loads(value)
     except Exception:
         return value
-
-
-def option_label(index: int) -> str:
-    return chr(65 + index)
-
-
-def resolve_answer_label_and_text(answer: Any, options: List[str]) -> tuple[str, str]:
-    answer_text = "" if answer is None else str(answer).strip()
-
-    if len(answer_text) == 1 and answer_text.upper().isalpha():
-        label = answer_text.upper()
-        idx = ord(label) - 65
-        if 0 <= idx < len(options):
-            return label, str(options[idx])
-        return label, ""
-
-    normalized_answer = normalize_answer(answer_text)
-    for idx, option in enumerate(options):
-        if normalize_answer(option) == normalized_answer:
-            return option_label(idx), str(option)
-
-    if normalized_answer in ["vrai", "true"]:
-        return "VRAI", "Vrai"
-    if normalized_answer in ["faux", "false"]:
-        return "FAUX", "Faux"
-
-    return "", answer_text
-
-
-def get_feedback_for_label(question: Dict[str, Any], label: str, text: str) -> str:
-    feedbacks = question.get("feedbacks") or {}
-    if not isinstance(feedbacks, dict):
-        feedbacks = {}
-
-    label_upper = label.upper() if label else ""
-    text_upper = normalize_answer(text).upper()
-
-    if label_upper in feedbacks:
-        return str(feedbacks[label_upper])
-
-    if text_upper in ["VRAI", "TRUE"] and "VRAI" in feedbacks:
-        return str(feedbacks["VRAI"])
-    if text_upper in ["FAUX", "FALSE"] and "FAUX" in feedbacks:
-        return str(feedbacks["FAUX"])
-
-    # Compatibilite avec des anciens imports qui auraient stocke feedback_a directement.
-    if label_upper:
-        direct_key = f"feedback_{label_upper.lower()}"
-        if question.get(direct_key):
-            return str(question.get(direct_key))
-
-    return ""
-
-
-def is_single_choice_correct(user_answer: str, correct_answer: str, options: List[str]) -> bool:
-    ua = normalize_answer(user_answer)
-    ca = normalize_answer(correct_answer)
-
-    if not ua or not ca:
-        return False
-
-    if ua == ca:
-        return True
-
-    user_label, user_text = resolve_answer_label_and_text(user_answer, options)
-    correct_label, correct_text = resolve_answer_label_and_text(correct_answer, options)
-
-    if user_label and correct_label and user_label == correct_label:
-        return True
-
-    if correct_text and normalize_answer(user_text) == normalize_answer(correct_text):
-        return True
-
-    return False
 
 
 def short_answer_matches(user_answer: Any, question: Dict[str, Any]) -> Optional[bool]:
@@ -1335,25 +1255,7 @@ def evaluate_answer(question: Dict[str, Any], user_answer: Any) -> Dict[str, Any
         return evaluate_visual(question, user_answer)
 
     if qtype in ["single_choice", "true_false"]:
-        is_ok = is_single_choice_correct(str(user_answer), str(correct_answer), options)
-        user_label, user_text = resolve_answer_label_and_text(user_answer, options)
-        correct_label, correct_text = resolve_answer_label_and_text(correct_answer, options)
-
-        selected_feedback = get_feedback_for_label(question, user_label, user_text)
-        correct_feedback = get_feedback_for_label(question, correct_label, correct_text)
-
-        if not selected_feedback:
-            selected_feedback = f"Réponse choisie : {user_text or user_answer}."
-        if not correct_feedback:
-            correct_feedback = question.get("explanation", "") or f"La bonne réponse est {correct_label or correct_answer}."
-
-        return {
-            "score": 1.0 if is_ok else 0.0,
-            "is_correct": is_ok,
-            "correct_answer": correct_answer,
-            "selected_feedback": selected_feedback,
-            "correct_feedback": correct_feedback,
-        }
+        return evaluate_choice(question, user_answer)
 
     if is_fill_blank_question(question):
         return evaluate_fill_blank(question, user_answer)
@@ -1591,14 +1493,6 @@ def evaluate_answer(question: Dict[str, Any], user_answer: Any) -> Dict[str, Any
         ),
         "correct_feedback": question.get("explanation", ""),
     }
-
-
-def recommendation_from_percentage(percentage: float) -> str:
-    if percentage < 50:
-        return "Debutant"
-    if percentage < 80:
-        return "Intermediaire"
-    return "Avance"
 
 
 def build_config(
@@ -7414,10 +7308,28 @@ def learner_app(account=None) -> None:
                 )
                 selected = saved_quizzes[selected_index]
 
-                if f"quiz:{selected['id']}" in drafts:
-                    st.caption("Ce quiz est déjà commencé. Utilise « Reprendre » ci-dessus.")
-                elif st.button("Démarrer ce quiz", type="primary", width="stretch"):
+                already_started = f"quiz:{selected['id']}" in drafts
+                label = "Démarrer ce quiz"
+                loaded_quiz = None
+                if not already_started and qcm80.enabled() and selected["question_count"] == 80:
                     loaded_quiz = load_quiz(selected["id"])
+                    if qcm80.candidate(loaded_quiz):
+                        if not resume or not qcm80.compatible(loaded_quiz):
+                            st.error("Examen indisponible. Préviens ton formateur avant de commencer.")
+                            return
+                        try:
+                            duration = qcm80.minutes()
+                        except ValueError:
+                            st.error("La durée de l’épreuve doit être vérifiée par le formateur.")
+                            return
+                        st.info(f"Tu disposes de {duration} min dès le démarrage. Le chronomètre continue "
+                                "si tu quittes. À la fin du temps, les réponses enregistrées sont remises "
+                                "automatiquement. Les questions sans réponse valent zéro.")
+                        label = f"Démarrer l’examen · {duration} min"
+                if already_started:
+                    st.caption("Ce quiz est déjà commencé. Utilise « Reprendre » ci-dessus.")
+                elif st.button(label, type="primary", width="stretch"):
+                    loaded_quiz = loaded_quiz or load_quiz(selected["id"])
                     if loaded_quiz is None:
                         st.error("Quiz introuvable.")
                     elif (reader := domain_player.reader(loaded_quiz)) == "invalid":

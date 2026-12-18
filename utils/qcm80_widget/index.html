@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; connect-src 'none'">
+<title>Examen blanc QCM · CDPO | QA Services</title>
+<link rel="stylesheet" href="exam.css">
+<script defer src="exam.js"></script>
+</head>
+<body hidden>
+<svg class="defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+<defs>
+<symbol id="i-flag" viewBox="0 0 24 24"><path d="M5 21V4m0 1c5.1-5.3 9.2 4.1 15-1v10c-5.4 4.9-10-4.1-15 1"/></symbol>
+<symbol id="i-save" viewBox="0 0 24 24"><path d="M5 3h12l4 4v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM7 3v6h9V3M7 21v-8h10v8M13 6v.1"/></symbol>
+<symbol id="i-history" viewBox="0 0 24 24"><path d="M3 4v5h5M3.3 9a9.1 9.1 0 1 1 .3 7M12 7v5l3 2"/></symbol>
+<symbol id="i-good" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="m7.7 12.2 2.8 2.8 5.8-6"/></symbol>
+<symbol id="i-review" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2.5"/><path d="m7.1 9 1.4 1.4 2.3-2.7M13.5 9h3.3M7.1 15l1.4 1.4 2.3-2.7M13.5 15h3.3"/></symbol>
+<symbol id="i-exit" viewBox="0 0 24 24"><path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5m5-13 5 5-5 5m5-5H8"/></symbol>
+<symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="13.8" r="8.2"/><path d="M12 9.3v4.6l3.1 1.7M9 2h6m-3 0v3.6m6.4 2.8L20 6.7"/></symbol>
+<symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+<symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
+<symbol id="i-clear" viewBox="0 0 24 24"><path d="M20 20H9L3 14l11-11 7 7-10 10M8 9l7 7"/></symbol>
+<symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="M12 11v5m0-9v.3"/></symbol>
+</defs>
+</svg>
+<header id="mast">
+ <div class="wrap head">
+  <div class="identity"><div class="brand">QA <span>SERVICES</span></div><i class="sep"></i><div class="crumb" id="title"></div><span id="preview" hidden>Aperçu</span></div>
+  <div class="timer" id="timer"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg><span id="timeLabel">Temps restant</span><strong id="digits" role="timer" aria-label="Temps restant">--:--:--</strong></div>
+  <button id="leave" class="leave" aria-label="Quitter" title="Sauvegarder et quitter · le temps continue"><svg class="icon" aria-hidden="true"><use href="#i-exit"/></svg><span>Quitter</span></button>
+ </div>
+</header>
+<div id="alertbox" class="wrap notice" hidden>
+ <span id="error" role="alert"></span>
+ <button class="btn secondary" id="retry">Réessayer</button>
+ <button class="btn secondary" id="back" hidden>Revenir au menu</button>
+</div>
+<main class="wrap" id="main">
+ <div id="exercise" class="layout">
+  <button id="showSide" aria-haspopup="dialog" class="show-side"><svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg>Mon parcours <span id="mobileCounts"></span></button>
+  <div id="sideSlot">
+   <aside class="card side" id="side" aria-label="Navigation dans l’épreuve">
+    <div class="sidehead"><h2>Mon parcours</h2><span class="count"><b id="numAnswered">0</b> / 80</span><button class="dismiss" id="hideSide" aria-label="Fermer le parcours"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+    <progress max="80" value="0" id="progress" aria-label="Nombre de réponses sur 80"></progress>
+    <div class="tabs" role="group" aria-label="Filtrer les questions du parcours">
+     <button data-tab="all" id="filter-all" aria-pressed="true">Toutes</button>
+     <button data-tab="flags" id="filter-flags" aria-pressed="false">À revoir <span id="flagCount" class="counter">0</span></button>
+     <button data-tab="blank" id="filter-blank" aria-pressed="false">À faire <span id="todoCount">80</span></button>
+    </div>
+    <div class="numbers" id="numbers" role="group" aria-label="Accès direct aux questions"></div>
+    <div class="sidefoot">
+     <div class="legend"><span><i class="key answered"></i>Répondu</span><span><i class="key current"></i>En cours</span><span><i class="ribbon"></i>À revoir</span></div>
+     <button class="reviewBtn btn" id="review"><svg class="icon" aria-hidden="true"><use href="#i-review"/></svg>Relire ma copie</button>
+    </div>
+   </aside>
+  </div>
+  <article class="card paper">
+   <div class="sheet">
+    <div class="qhead">
+     <div class="qmeta"><span class="qnumber">Question <span id="number">1</span><span class="of"> / 80</span></span><i></i><span class="kind">Choix unique</span></div>
+     <button class="btn flag" aria-pressed="false" id="flag" title="Ajouter ou retirer un repère sans modifier la réponse"><svg class="icon" aria-hidden="true"><use href="#i-flag"/></svg><span id="flagText">Marquer la question</span></button>
+    </div>
+    <p class="case" id="context"></p>
+    <h1 id="prompt" tabindex="-1"></h1>
+    <fieldset id="options" aria-labelledby="prompt" aria-describedby="context">
+     <label class="option"><span class="letter">A</span><span class="copy"></span><input type="radio" name="choice" value="0"></label>
+     <label class="option"><span class="letter">B</span><span class="copy"></span><input type="radio" name="choice" value="1"></label>
+     <label class="option"><span class="letter">C</span><span class="copy"></span><input type="radio" name="choice" value="2"></label>
+    </fieldset>
+    <nav class="movement" aria-label="Passer d’une question à l’autre">
+     <button class="btn secondary" id="prev">Précédente</button>
+     <button id="clear" class="link"><svg class="icon" aria-hidden="true"><use href="#i-clear"/></svg>Effacer mon choix</button>
+     <button class="btn primary" id="next">Suivante</button>
+    </nav>
+   </div>
+   <div class="savebar">
+    <div class="receipt" id="receipt"><svg class="icon" aria-hidden="true"><use href="#i-good"/></svg><div><span id="auto" role="status">Sauvegarde automatique</span><button id="recent" aria-haspopup="dialog" hidden></button></div></div>
+    <div class="saveactions">
+     <button class="btn secondary saveBtn" id="save"><svg class="icon" aria-hidden="true"><use href="#i-save"/></svg>Sauvegarder</button>
+     <button id="history" class="btn secondary hist" aria-haspopup="dialog" aria-label="Historique des sauvegardes manuelles" title="Historique des sauvegardes manuelles"><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg></button>
+    </div>
+   </div>
+  </article>
+ </div>
+</main>
+<footer class="wrap">
+ <span><strong>QCM 80</strong><span class="footsub" id="footnote">Le temps continue après une sortie.</span></span>
+ <div><button class="link" id="how"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg>Mode d’emploi</button></div>
+</footer>
+<dialog id="drawer" aria-label="Mon parcours"></dialog>
+<dialog id="panel" aria-labelledby="panelTitle">
+ <div class="modalhead"><h2 id="panelTitle"></h2><button class="dismiss" id="close" aria-label="Fermer"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+ <div id="details"></div>
+ <div class="modalactions" id="actions"></div>
+</dialog>
+<div id="toast" role="status" hidden></div>
+<div class="sr" id="gridHint">Parcours les numéros avec les flèches du clavier. Ouvre la question avec Entrée.</div>
+<div class="sr" id="speak" role="status"></div>
+</body>
+</html>

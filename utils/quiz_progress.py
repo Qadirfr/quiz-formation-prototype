@@ -9,6 +9,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from functools import lru_cache
 import json
+import time
 
 from utils import db_runtime as db
 
@@ -88,12 +89,17 @@ def _unpack(row):
     data["quiz"] = json.loads(data.pop("snapshot"))
     if isinstance(data["entries"], str):
         data["entries"] = json.loads(data["entries"])
+    # Answer indices are decimal strings only. This reserved server receipt
+    # travels with the draft but is never a question nor part of the bank.
+    clock = data["entries"].pop("_qcm80", None)
+    if clock is not None:
+        data["exam"] = clock
     if isinstance(data["updated_at"], datetime):
         data["updated_at"] = data["updated_at"].astimezone(timezone.utc).isoformat()
     return data
 
 
-def begin(learner_id, activity, quiz_id, quiz):
+def begin(learner_id, activity, quiz_id, quiz, *, exam_minutes=None):
     """Start once, or reopen the snapshot even if a newer quiz is now available."""
     if not ((activity in ("pre", "bank") and quiz_id is None)
             or (type(quiz_id) is int and quiz_id > 0 and activity == f"quiz:{quiz_id}")):
@@ -118,13 +124,22 @@ def begin(learner_id, activity, quiz_id, quiz):
         if not isinstance(questions, list) or not questions or not quiz.get("quiz_title"):
             raise ValueError("Questionnaire indisponible.")
         snapshot = _encode(quiz)
+        entries = {}
+        if exam_minutes is not None:
+            from utils import qcm80
+            if (quiz_id is None or not qcm80.compatible(quiz) or type(exam_minutes) is not int
+                    or not 1 <= exam_minutes <= 480):
+                raise ValueError("Durée ou examen incorrect.")
+            started = time.time()
+            entries["_qcm80"] = dict(started=started, deadline=started + exam_minutes * 60,
+                                     flags=[], sealed=False)
         attempt_id = _execute(conn, pg, """
             INSERT INTO private.quiz_attempts(learner_id,quiz_id,quiz_title) VALUES (?,?,?) RETURNING id
         """, (learner_id, quiz_id, quiz["quiz_title"])).fetchone()["id"]
         row = _execute(conn, pg, """
-            INSERT INTO private.quiz_progress(attempt_id,learner_id,activity,snapshot,total)
-            VALUES (?,?,?,?,?) RETURNING attempt_id,activity,entries,position,revision,updated_at
-        """, (attempt_id, learner_id, activity, snapshot, len(questions))).fetchone()
+            INSERT INTO private.quiz_progress(attempt_id,learner_id,activity,snapshot,total,entries)
+            VALUES (?,?,?,?,?,?) RETURNING attempt_id,activity,entries,position,revision,updated_at
+        """, (attempt_id, learner_id, activity, snapshot, len(questions), _encode(entries))).fetchone()
         return _unpack({**dict(row), "snapshot": snapshot})
 
 
@@ -140,6 +155,8 @@ def _summary(learner_id=None, activities=(), *, trainer=False):
     with _db(trainer=trainer) as (conn, pg):
         count = "jsonb_object_keys(p.entries)" if pg else "json_each(p.entries)"
         cols = "p.attempt_id,p.activity,p.total,p.position,p.revision,p.updated_at,a.quiz_title AS title"
+        cols += (",p.entries->'_qcm80'->>'deadline' AS deadline" if pg else
+                 ",json_extract(p.entries,'$._qcm80.deadline') AS deadline")
         if trainer:
             cols += ",l.name AS learner_name,l.group_name"
             join = "JOIN private.learners l ON l.id=p.learner_id"
@@ -159,6 +176,11 @@ def _summary(learner_id=None, activities=(), *, trainer=False):
         result = []
         for row in rows:
             item = dict(row)
+            if item["deadline"] is not None:
+                item["count"] -= 1
+                item["deadline"] = float(item["deadline"])
+            else:
+                item.pop("deadline")
             if pg:
                 item["updated_at"] = item["updated_at"].astimezone(timezone.utc).isoformat()
             result.append(item)
@@ -214,7 +236,7 @@ def checkpoint(learner_id, attempt_id, revision, changes, position):
                     UPDATE private.quiz_progress SET
                         entries=(entries - ?::text[]) || ?::jsonb,
                         position=?, revision=revision+1, updated_at=clock_timestamp()
-                """ + _CURRENT + " AND total>? RETURNING revision",
+                """ + _CURRENT + " AND entries->'_qcm80' IS NULL AND total>? RETURNING revision",
                     (removals, _encode(additions), position, *identity, highest)).fetchone()
             finally:
                 conn.autocommit = previous
@@ -232,18 +254,21 @@ def checkpoint(learner_id, attempt_id, revision, changes, position):
             row = _execute(conn, pg, """
                 UPDATE quiz_progress SET entries=apply_changes(entries),
                     position=?, revision=revision+1, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
-            """ + _CURRENT + " AND total>? RETURNING revision", (position, *identity, highest)).fetchone()
+            """ + _CURRENT + " AND json_type(entries,'$._qcm80') IS NULL AND total>? RETURNING revision",
+                (position, *identity, highest)).fetchone()
     if not row:
         raise Conflict()
     return row["revision"]
 
 
-def before_finish(conn, learner_id, attempt_id, revision):
+def before_finish(conn, learner_id, attempt_id, revision, *, timed=False):
     """Inside the result writer's transaction: on failure the draft rolls back too."""
     pg = db.get_database_mode() == "postgres"
     if pg:
         _private_context()
-    removed = _execute(conn, pg, "DELETE FROM private.quiz_progress " + _CURRENT,
+    guard = ("entries->'_qcm80'" if pg else "json_type(entries,'$._qcm80')")
+    guard += " IS NOT NULL" if timed else " IS NULL"
+    removed = _execute(conn, pg, "DELETE FROM private.quiz_progress " + _CURRENT + " AND " + guard,
                        _identity(learner_id, attempt_id, revision))
     if removed.rowcount != 1:
         raise Conflict()

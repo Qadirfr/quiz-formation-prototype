@@ -1,9 +1,10 @@
 """Orchestration for private, resumable practice. No answer key leaves the server."""
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
+import time
 import streamlit as st
 
-from utils import cdpo_preassessment as cdpo, domain_player, quiz_progress as db
+from utils import cdpo_preassessment as cdpo, domain_player, qcm80, quiz_progress as db
 from utils.learner_db import get_attempt_answers, get_learner_attempt, submit_graded_attempt
 
 _ACTIVE = "_learner_progress"
@@ -55,7 +56,10 @@ def start(learner_id, activity, quiz_id, quiz):
         if quiz_id is not None and cdpo.is_prepared_pilot(quiz):
             snapshot = {"_pre_reader": True, "questions": cdpo.questions(source=quiz)}
         snapshot["quiz_title"] = quiz.get("quiz_title") or "Quiz sans titre"
-        progress = db.begin(learner_id, activity, quiz_id, snapshot)
+        if quiz_id is not None and qcm80.enabled() and qcm80.candidate(snapshot):
+            progress = db.begin(learner_id, activity, quiz_id, snapshot, exam_minutes=qcm80.minutes())
+        else:
+            progress = db.begin(learner_id, activity, quiz_id, snapshot)
     except Exception:
         st.error("Impossible d’ouvrir une tentative sauvegardée. Réessaie dans quelques instants.")
         return
@@ -84,7 +88,12 @@ def _draft_controls(learner_id, row):
         st.caption(f"{row['count']} / {row['total']} réponses enregistrées · {_when(row['updated_at'])}")
         left, right = st.columns(2)
         resume = left.button("Reprendre", key=name + "_resume", type="primary")
-        restart = right.checkbox("Recommencer", key=name + "_reset")
+        if row.get("deadline"):
+            end = datetime.fromtimestamp(row["deadline"], timezone.utc)
+            right.caption(f"Fin le {_when(end.isoformat())} (Paris) · Le temps continue de s’écouler.")
+            restart = False
+        else:
+            restart = right.checkbox("Recommencer", key=name + "_reset")
         if restart:
             st.warning("Recommencer efface la progression de cet essai, pas tes bilans terminés.")
             if st.button("Confirmer l’abandon de cet essai", key=name + "_confirm"):
@@ -105,6 +114,10 @@ def menu(learner_id, activities, mode):
     }
     try:
         drafts = db.list_open(learner_id, allowed)
+        if any(row.get("deadline") and row["deadline"] <= time.time() for row in drafts):
+            if qcm80.expire_due(learner_id=learner_id):
+                st.info("Temps écoulé. Ton bilan est disponible dans « Mes résultats et restitutions ».")
+            drafts = db.list_open(learner_id, allowed)
         if st.session_state.pop("_progress_reset", False):
             st.info("Essai abandonné. Tu peux maintenant démarrer une nouvelle tentative.")
         if drafts:
@@ -213,16 +226,31 @@ def run(learner_id, activities, evaluate, recommend, report, normalize, generic)
     slot = st.empty()
     with slot.container():
         # A failed submit can be retried without triggering the component twice.
-        results = progress.get("_pending")
-        if results is None:
-            results = _render(progress, learner_id, evaluate, normalize, generic)
-        if results is None:
-            return True
-        progress["_pending"] = results
+        # Select the reader from the saved receipt: a rollout must never start
+        # a clock retroactively, or turn a timed draft into untimed practice.
+        timed = "exam" in progress
+        if timed:
+            from utils import qcm80_ui
+            signal = qcm80_ui.render(progress, learner_id)
+            if signal == "leave":
+                leave()
+                return True
+            if signal != "finish":
+                return True
+        else:
+            results = progress.get("_pending")
+            if results is None:
+                results = _render(progress, learner_id, evaluate, normalize, generic)
+            if results is None:
+                return True
+            progress["_pending"] = results
         attempt_id = progress["attempt_id"]
         try:
-            submit_graded_attempt(attempt_id, learner_id, progress["quiz"]["quiz_title"], results,
-                                  recommend, revision=progress["revision"])
+            if timed:
+                qcm80.finish(learner_id, attempt_id, progress["activity"])
+            else:
+                submit_graded_attempt(attempt_id, learner_id, progress["quiz"]["quiz_title"], results,
+                                      recommend, revision=progress["revision"])
             attempt = get_learner_attempt(attempt_id, learner_id)
             details = get_attempt_answers(attempt_id)
         except db.Conflict as exc:

@@ -12,6 +12,7 @@ from utils import cdpo_preassessment as cdpo
 from utils import database, domain_player, qcm80
 from utils.choice_feedback import render_choice_feedback
 from utils.choice_labels import choice_labels
+from utils.decision_editor import eligible as decision_eligible, render_decision
 from utils.generic_display_context import render_generic_context, with_generic_context
 from utils.mark_choices import choice_mark
 from utils.mark_generic_ui import render_generic_mark
@@ -236,6 +237,7 @@ def render_editor(quiz_id, render_generic, *, evaluator=None):
     timed = qcm80.enabled() and qcm80.candidate(quiz)
     mode = "classic" if timed else domain_player.reader(quiz)
     workshop = mode == "atelier"
+    decision_editable = decision_eligible(quiz, question, mode, is_pilot)
     if workshop and page.get("preview", (index,))[0] != index:
         page.pop("preview")
     flat = (not is_pilot and question.get("training_mode") in ("multiple", "sort"))
@@ -307,6 +309,8 @@ def render_editor(quiz_id, render_generic, *, evaluator=None):
         else:
             answer_indices = render_generic_mark(question, form_key)
         additions = [] if flat or timed else addition_controls(question, form_key, pilot=is_pilot)
+        if decision_editable:
+            decision = render_decision(question, form_key)
         explanation = st.text_area("Explication du corrigé", value=question.get("explanation") or "",
                                    height=260 if workshop else None,
                                    key=form_key + "_explanation")
@@ -345,6 +349,13 @@ def render_editor(quiz_id, render_generic, *, evaluator=None):
     if preview or save or (workshop and page.get("preview")):
         try:
             presentation = _draft(question, prompt, explanation, upload, remove, caption, alt, is_pilot)
+            if decision_editable:
+                if decision is None:
+                    presentation.pop("decision", None)
+                else:
+                    from utils.decision_mode import validate_config
+                    validate_config(decision)
+                    presentation["decision"] = decision
             if workshop and remediation != (question.get("remediation") or ""):
                 presentation["remediation"] = remediation
             if display is not None:
@@ -359,12 +370,16 @@ def render_editor(quiz_id, render_generic, *, evaluator=None):
             changes = dict(labels=edited_labels if labels else None, response_edits=response_edits,
                            answer_indices=answer_indices, feedback_edits=feedback_edits, additions=additions)
             draft = update_responses(presentation, pilot=is_pilot, atelier=workshop, **changes)
+            if decision_editable and draft.get("decision") != question.get("decision"):
+                from utils.decision_editor import verify_deck
+                verify_deck(quiz, index, draft)
             if timed:
                 proposed = list(questions)
                 proposed[index] = draft
                 if not qcm80.compatible({**quiz, "questions": proposed}):
-                    raise ValueError("Le QCM chronométré attend trois choix visibles, une seule bonne "
-                                     "réponse et aucun fichier image. Aucune modification enregistrée.")
+                    raise ValueError("Conserve le même nombre de choix visibles sur les 80 questions "
+                                     "(trois ou quatre), une seule bonne réponse et aucune image. "
+                                     "Aucune modification enregistrée.")
             if preview:
                 page["preview"] = index, draft
                 if workshop:

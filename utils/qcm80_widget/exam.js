@@ -284,7 +284,7 @@ function tile(i, review = false) {
   if (choice >= 0) b.classList.add("answered");
   if (state.flags.has(i)) b.classList.add("marked");
   if (state.i === i && !review) b.setAttribute("aria-current", "true");
-  b.title = "Question " + (i + 1) + ", " + (choice >= 0 ? "réponse " + "ABC"[choice] : "sans réponse")
+  b.title = "Question " + (i + 1) + ", " + (choice >= 0 ? "réponse " + "ABCD"[choice] : "sans réponse")
     + (state.flags.has(i) ? ", à revoir" : "");
   b.setAttribute("aria-label", b.title);
   b.onclick = () => jump(i);
@@ -383,7 +383,18 @@ function question() {
   $("context").hidden = !parts;
   formatted($("context"), parts ? parts[1] : "");
   formatted($("prompt"), parts ? parts[2] : q.text);
-  document.querySelectorAll("#options .copy").forEach((el, i) => formatted(el, q.options[i].text));
+  // Keep the original three rows and reuse their markup for a real fourth choice.
+  // The letter follows the visible position, the submitted key the saved option.
+  const rows = $("options");
+  if (q.options.length === 4 && rows.childElementCount === 3) {
+    const extra = rows.firstElementChild.cloneNode(true);
+    extra.querySelector(".letter").textContent = "D";
+    extra.querySelector("input").value = "3";
+    rows.append(extra);
+  } else if (q.options.length === 3 && rows.childElementCount === 4) {
+    rows.lastElementChild.remove();
+  }
+  rows.querySelectorAll(".copy").forEach((el, i) => formatted(el, q.options[i].text));
   paintChoice();
   paintFlag();
   $("prev").disabled = state.i === 0;

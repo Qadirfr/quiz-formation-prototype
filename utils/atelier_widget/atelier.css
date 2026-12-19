@@ -168,3 +168,29 @@ mark { color: inherit; }
   .zone-detail { display: block; margin-top: 4px; }
 }
 .review { margin-top: 20px; }
+
+/* Optional decision prompts share the workshop palette and use native controls. */
+.decision-fields { margin-top: 18px; border-top: 1px solid #dfe6e9; }
+.decision-fields fieldset { margin: 15px 0 0; border: 0; padding: 0; min-width: 0; }
+.decision-fields legend { font-weight: 650; font-size: 15px; padding: 0; margin-bottom: 7px; }
+.decision-fields legend .small { font-weight: 400; white-space: nowrap; }
+.decision-picks { display: grid; gap: 7px; }
+.decision-picks button { padding: 9px 12px; min-width: 0; font-size: 15px; }
+.confidence .decision-picks { grid-template-columns: repeat(3,minmax(0,1fr)); max-width: 410px; }
+.confidence .decision-picks button { text-align: center; padding-inline: 5px; }
+.decision-picks button.on { font-weight: 650; }
+.decision-fields textarea {
+  display: block; width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px;
+  min-height: 76px; resize: vertical; font: inherit; color: inherit;
+}
+.reason-note { margin-top: 5px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 8px; }
+.decision-summary .reason-copy { white-space: pre-wrap; }
+.decision-summary strong { font-size: 15px; }
+.decision-priority { margin-top: 18px; border-radius: 10px; background: #fff5e6; padding: 14px; }
+.decision-priority h2 { color: #85430d; margin: 0; }
+.decision-priority p { margin: 4px 0; font-size: 15px; }
+.decision-priority button { font-size: 14px; margin: 4px 6px 0 0; padding: 8px 12px; }
+@media(max-width:460px) {
+  .decision-picks button { font-size: 14px; }
+  .confidence .decision-picks { gap: 4px; }
+}

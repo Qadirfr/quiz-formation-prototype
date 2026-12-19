@@ -295,6 +295,17 @@ def save_question_presentation(
                 raise ValueError("Renseigne le contexte du pré-assessment dans les réglages d’affichage.")
             presentation = with_generic_context(presentation, context_edits)
         mode = reader(quiz)
+        if "decision" in current or "decision" in updated_question:
+            from utils.decision_editor import eligible
+            if eligible(quiz, current, mode, pilot):
+                if "decision" in updated_question:
+                    from utils.decision_mode import validate_config
+                    validate_config(updated_question["decision"])
+                    presentation["decision"] = updated_question["decision"]
+                else:
+                    presentation.pop("decision", None)
+            elif updated_question.get("decision") != current.get("decision"):
+                raise ValueError("La mise en situation est réservée aux QCM à choix unique des ateliers.")
         if (mode == "atelier" and "remediation" in updated_question
                 and updated_question["remediation"] != current.get("remediation")):
             if not isinstance(updated_question["remediation"], str):
@@ -321,6 +332,9 @@ def save_question_presentation(
                 "previous": {key: current.get(key) for key in changed},
             })
         questions[index] = draft
+        if (mode == "atelier" and ("decision" in draft or "decision" in current)
+                and reader(quiz) != "atelier"):
+            raise ValueError("Cette modification changerait le lecteur de l’atelier. Vérifie sa configuration.")
         conn.execute(f"UPDATE saved_quizzes SET quiz_json = {mark} WHERE id = {mark}", (_json_db(quiz), quiz_id))
         conn.commit()
         return True

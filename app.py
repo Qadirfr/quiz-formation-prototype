@@ -12,8 +12,9 @@ from typing import Any, Dict, List, Optional
 
 import matplotlib.pyplot as plt
 import streamlit as st
-from utils import written_ui, enrolment, enrol_ui
+from utils import written_ui, enrolment, enrol_ui, results_hub
 from utils.db_runtime import get_setting, learner_records
+from utils.results_visuals import compute_domain_summary, compute_cognitive_summary, render_result_visuals
 import hmac
 
 # Auto-refresh désactivé en V20.1 pour éviter les rafraîchissements permanents.
@@ -79,9 +80,6 @@ from utils.learner_db import (
     create_or_get_learner,
     finish_attempt,
     get_attempt_answers,
-    get_attempts_for_learner_email,
-    get_attempts_summary,
-    get_progress_answers_for_learner_email,
     init_learner_db,
     save_attempt_result,
     start_attempt,
@@ -1535,86 +1533,6 @@ def status_label(is_correct: Optional[bool]) -> str:
     return "Incorrect"
 
 
-def compute_domain_summary(details: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-    summary: Dict[str, Dict[str, Any]] = {}
-
-    for answer in details:
-        if answer.get("question_type") == "self_assessment":
-            continue
-        domain = answer.get("domain") or "Non classé"
-        item = summary.setdefault(
-            domain,
-            {
-                "score": 0.0,
-                "max_score": 0.0,
-                "manual_count": 0,
-                "total_questions": 0,
-                "incorrect_questions": [],
-                "remediations": set(),
-                "objectives": set(),
-                "concepts": set(),
-            },
-        )
-
-        item["total_questions"] += 1
-
-        if answer.get("is_correct") is None:
-            item["manual_count"] += 1
-        else:
-            item["score"] += float(answer.get("score") or 0)
-            item["max_score"] += float(answer.get("max_points", 1))
-            if not answer.get("is_correct"):
-                item["incorrect_questions"].append(answer)
-
-        remediation = (answer.get("remediation") or "").strip()
-        if remediation and (answer.get("is_correct") is False):
-            item["remediations"].add(remediation)
-
-        objective = (answer.get("learning_objective") or "").strip()
-        if objective:
-            item["objectives"].add(objective)
-
-        concept = (answer.get("concept_evaluated") or "").strip()
-        if concept and (answer.get("is_correct") is False):
-            item["concepts"].add(concept)
-
-    for item in summary.values():
-        if item["max_score"]:
-            item["percentage"] = round((item["score"] / item["max_score"]) * 100, 1)
-        else:
-            item["percentage"] = 0.0
-        item["remediations"] = sorted(item["remediations"])
-        item["objectives"] = sorted(item["objectives"])
-        item["concepts"] = sorted(item["concepts"])
-
-    return summary
-
-
-def compute_cognitive_summary(details: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-    summary: Dict[str, Dict[str, Any]] = {}
-
-    for answer in details:
-        if answer.get("question_type") == "self_assessment":
-            continue
-        level = answer.get("cognitive_level") or "Non renseigné"
-        item = summary.setdefault(level, {"score": 0.0, "max_score": 0.0, "manual_count": 0, "total_questions": 0})
-        item["total_questions"] += 1
-
-        if answer.get("is_correct") is None:
-            item["manual_count"] += 1
-        else:
-            item["score"] += float(answer.get("score") or 0)
-            item["max_score"] += float(answer.get("max_points", 1))
-
-    for item in summary.values():
-        if item["max_score"]:
-            item["percentage"] = round((item["score"] / item["max_score"]) * 100, 1)
-        else:
-            item["percentage"] = 0.0
-
-    return summary
-
-
 def infer_assessment_type(title: str) -> str:
     normalized = normalize_answer(title)
 
@@ -1636,12 +1554,18 @@ def infer_assessment_type(title: str) -> str:
     ]):
         return "Examen final"
 
-    if any(token in normalized for token in [
-        "examen blanc",
-        "mock exam",
-        "mock",
-    ]):
+    if any(token in normalized for token in ["examen blanc", "mock exam", "mock"]):
+        if re.search(r"\b(ecrit|redactionnel)\b", normalized):
+            return "Examen blanc écrit"
+        if re.search(r"\bqcm\b", normalized):
+            return "Examen blanc QCM"
         return "Examen blanc"
+
+    if re.search(r"\bp20\b", normalized):
+        return "Atelier de décision P20"
+
+    if "atelier" in normalized:
+        return "Ateliers"
 
     if any(token in normalized for token in [
         "sommative",
@@ -1665,105 +1589,38 @@ def infer_assessment_type(title: str) -> str:
     return "Autre"
 
 
-def _progress_aggregate(
-    rows: List[Dict[str, Any]],
-    dimension: str,
-) -> List[Dict[str, Any]]:
-    groups: Dict[Any, Dict[str, Any]] = {}
-
-    for row in rows:
-        if row.get("question_type") == "self_assessment":
-            continue
-        if dimension == "subdomain":
-            domain = (row.get("domain") or "Non classé").strip()
-            subdomain = (row.get("subdomain") or "Non renseigné").strip()
-            key = (domain, subdomain)
-        else:
-            key = (row.get(dimension) or "Non renseigné").strip()
-
-        item = groups.setdefault(
-            key,
-            {
-                "score": 0.0,
-                "max_score": 0.0,
-                "questions": 0,
-                "manual": 0,
-            },
-        )
-        item["questions"] += 1
-
-        if row.get("is_correct") is None:
-            item["manual"] += 1
-        else:
-            item["score"] += float(row.get("score") or 0)
-            item["max_score"] += float(row.get("max_points", 1))
-
-    result = []
-    for key, data in groups.items():
-        pct = (
-            round((data["score"] / data["max_score"]) * 100, 1)
-            if data["max_score"]
-            else 0.0
-        )
-        if dimension == "subdomain":
-            domain, subdomain = key
-            result.append({
-                "Domaine": domain,
-                "Sous-domaine": subdomain,
-                "Réussite": f"{pct}%",
-                "Questions": data["questions"],
-                "À corriger": data["manual"],
-                "_pct": pct,
-            })
-        else:
-            result.append({
-                "Libellé": key,
-                "Réussite": f"{pct}%",
-                "Questions": data["questions"],
-                "À corriger": data["manual"],
-                "_pct": pct,
-            })
-
-    result.sort(key=lambda item: item.get("_pct", 0))
-    return result
-
-
 def render_global_progress(
     attempts: List[Dict[str, Any]],
     progress_rows: List[Dict[str, Any]],
+    *, exact=False, collective=False,
 ) -> None:
     if not attempts:
         st.info("Aucune tentative terminée à synthétiser.")
         return
 
     chronological = list(reversed(attempts))
-    assessment_types = []
-    for attempt in chronological:
-        kind = infer_assessment_type(attempt.get("quiz_title", ""))
-        if kind not in assessment_types:
-            assessment_types.append(kind)
-
-    selected_types = st.multiselect(
-        "Types d’évaluation inclus dans la vue globale",
-        options=assessment_types,
-        default=assessment_types,
-        key="learner_global_assessment_types",
+    if exact:
+        # The checked rows are the only filter. A previous global filter should
+        # never silently exclude a paper from the trainer's or learner's selection.
+        filtered_attempts = chronological
+    else:
+        kinds = [results_hub.modality(a, infer_assessment_type) for a in chronological]
+        options = list(dict.fromkeys(kinds))
+        selected = st.multiselect(
+            "Types d’évaluation inclus dans la vue globale",
+            options=options, default=options, key="learner_global_assessment_types",
+        )
+        filtered_attempts = [a for a, kind in zip(chronological, kinds) if kind in selected]
+    titles = {attempt.get("id"): attempt.get("quiz_title") for attempt in filtered_attempts}
+    from utils.subdomain_chart import display_rows
+    filtered_rows = display_rows(
+        dict(row, quiz_title=titles[row["attempt_id"]]) for row in progress_rows
+        if row.get("attempt_id") in titles and row.get("question_type") != "self_assessment"
     )
 
-    filtered_attempts = [
-        attempt
-        for attempt in chronological
-        if infer_assessment_type(attempt.get("quiz_title", "")) in selected_types
-    ]
-    attempt_ids = {attempt.get("id") for attempt in filtered_attempts}
-    filtered_rows = [
-        row for row in progress_rows if row.get("attempt_id") in attempt_ids
-    ]
-
-    st.caption(
-        "Pour les anciennes tentatives, le type d’évaluation est déduit du titre. "
-        "Nous ajouterons ensuite une classification explicite dans les quiz."
-    )
+    if not exact:
+        st.caption("Sans case cochée, la vue globale cumule toutes les tentatives des types retenus, "
+                   "y compris les reprises. Une épreuve en correction ne compte pas pour zéro.")
 
     if not filtered_attempts:
         st.warning("Aucune tentative ne correspond aux types sélectionnés.")
@@ -1778,22 +1635,16 @@ def render_global_progress(
         global_cognitive_summary,
     )
 
-    global_score = sum(
-        float(row.get("score") or 0)
-        for row in filtered_rows
-        if row.get("is_correct") is not None
-    )
-    global_max_score = float(sum(
-        float(row.get("max_points", 1))
-        for row in filtered_rows
-        if row.get("is_correct") is not None
-    ))
-    global_manual_count = sum(
-        1
-        for row in filtered_rows
-        if row.get("is_correct") is None
-        and row.get("question_type") != "self_assessment"
-    )
+    # Use the same published totals as the history and the selection booklet.
+    # An incomplete or older detail must not silently change the displayed grade.
+    counted = [r for r in filtered_attempts if r.get("max_score") and r.get("score") is not None]
+    global_score = math.fsum(float(r["score"]) for r in counted)
+    global_max_score = math.fsum(float(r["max_score"]) for r in counted)
+    global_manual_count = sum(int(r.get("manual_count") or 0) for r in filtered_attempts)
+    missing = sum(1 for r in counted if r.get("missing_detail"))
+    if missing:
+        st.info("Certains détails historiques ne permettent pas une ventilation fiable. "
+                "Les notes publiées restent dans le total, sans inventer de répartition par domaine.")
     global_percentage = (
         round((global_score / global_max_score) * 100, 1)
         if global_max_score
@@ -1803,53 +1654,42 @@ def render_global_progress(
 
     st.markdown("### Synthèse visuelle")
     col1, col2, col3, col4 = st.columns(4)
-    col1.metric("Score global", f"{global_percentage}%")
-    col2.metric("Niveau conseillé", global_recommended_level)
-    col3.metric(
-        "Score",
-        f"{round(global_score, 2)} / {round(global_max_score, 2)}",
-    )
-    col4.metric("À corriger", global_manual_count)
+    col1.metric("Score global", f"{global_percentage:g} %".replace(".", ",") if global_max_score else "Non évalué")
+    col2.metric("Points obtenus", f"{global_score:g} / {global_max_score:g}".replace(".", ",")
+                if global_max_score else "—")
+    col3.metric("Tentatives", len(filtered_attempts))
+    if collective:
+        col4.metric("À corriger", global_manual_count)
+    elif len(counted) > 1:
+        change = float(counted[-1]["percentage"]) - float(counted[0]["percentage"])
+        col4.metric("Écart du premier au dernier", f"{change:+.1f} pts".replace(".", ","))
+    else:
+        col4.metric("Niveau conseillé", global_recommended_level if global_max_score else "—")
+    if global_max_score:
+        st.progress(min(max(global_percentage / 100, 0), 1))
+    st.caption("Le score global rapporte les points obtenus aux points possibles des tentatives retenues."
+               + (f" {global_manual_count} réponse(s) à corriger." if global_manual_count and not collective else ""))
+    render_result_visuals(global_domain_summary, global_cognitive_summary, filtered_rows, export_table=True)
+    if not global_max_score or collective:
+        return
+    if global_improvement_plan and global_cognitive_summary:
+        st.markdown("### Pistes de travail personnalisées")
+        for item in global_improvement_plan:
+            st.warning(item)
 
-    st.progress(min(max(global_percentage / 100, 0), 1))
-    st.write(
-        f"**Parcours :** {len(filtered_attempts)} tentative(s) sélectionnée(s)"
-    )
-    st.caption(
-        "Le score global rapporte les points obtenus aux points possibles sur les évaluations sélectionnées."
-    )
-
-    st.markdown("### Visualisation des résultats")
-    chart_col1, chart_col2 = st.columns(2)
-
-    with chart_col1:
-        st.markdown("#### Répartition des points obtenus")
-        render_pie_chart(global_domain_summary)
-
-    with chart_col2:
-        st.markdown("#### Radar par domaine")
-        render_radar_chart(global_domain_summary)
-
-    st.markdown("#### Compétences cognitives")
-    render_cognitive_bar_chart(global_cognitive_summary)
-
-    st.markdown("### Résultat par domaine")
-    render_domain_table(global_domain_summary)
-
-    st.markdown("### Pistes de travail personnalisées")
-    for item in global_improvement_plan:
-        st.warning(item)
-
+    filtered_attempts = [a for a in filtered_attempts if a.get("percentage") is not None
+                         and float(a.get("max_score", 1) or 0) > 0]
+    if len(filtered_attempts) < 2:
+        return
     first_score = float(filtered_attempts[0].get("percentage") or 0)
     last_score = float(filtered_attempts[-1].get("percentage") or 0)
     best_score = max(float(item.get("percentage") or 0) for item in filtered_attempts)
-    delta = round(last_score - first_score, 1)
 
     st.markdown("### Progression dans le temps")
     m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Tentatives", len(filtered_attempts))
+    m1.metric("Niveau conseillé", global_recommended_level)
     m2.metric("Premier score", f"{round(first_score, 1)}%")
-    m3.metric("Dernier score", f"{round(last_score, 1)}%", delta=f"{delta:+.1f} pts")
+    m3.metric("Dernier score", f"{round(last_score, 1)}%")
     m4.metric("Meilleur score", f"{round(best_score, 1)}%")
 
     x_values = list(range(1, len(filtered_attempts) + 1))
@@ -1865,28 +1705,6 @@ def render_global_progress(
     st.pyplot(fig)
     plt.close(fig)
 
-    journey_rows = []
-    for index, attempt in enumerate(filtered_attempts, start=1):
-        journey_rows.append({
-            "#": index,
-            "Date": str(attempt.get("created_at") or ""),
-            "Type": infer_assessment_type(attempt.get("quiz_title", "")),
-            "Évaluation": attempt.get("quiz_title", ""),
-            "Score": f"{round(float(attempt.get('percentage') or 0), 1)}%",
-        })
-    st.dataframe(journey_rows, width="stretch", hide_index=True)
-
-    st.markdown("### Résultat par sous-domaine")
-    subdomain_rows = _progress_aggregate(filtered_rows, "subdomain")
-    if subdomain_rows:
-        visible_subdomain_rows = [
-            {k: v for k, v in row.items() if k != "_pct"}
-            for row in subdomain_rows
-        ]
-        st.dataframe(visible_subdomain_rows, width="stretch", hide_index=True)
-    else:
-        st.info("Aucune donnée de sous-domaine disponible.")
-
     domain_names = sorted({
         (row.get("domain") or "Non classé").strip()
         for row in filtered_rows
@@ -1901,22 +1719,30 @@ def render_global_progress(
             key="learner_global_domain_follow",
         )
 
+        topics = sorted({row["subdomain"] for row in filtered_rows
+                         if row["domain"] == selected_domain and row["subdomain"]}, key=str.casefold)
+        topic = None
+        if topics:
+            topic = st.selectbox("Sous-domaine à suivre", options=[None, *topics],
+                                 format_func=lambda value: value or "Tous les sous-domaines",
+                                 key="learner_global_subdomain_follow")
+        # Une absence n'est pas une note nulle. Un seul parcours des réponses suffit.
+        totals = {}
+        for row in filtered_rows:
+            if row["domain"] != selected_domain or (topic and row["subdomain"] != topic):
+                continue
+            if row.get("is_correct") is None:
+                continue
+            points = totals.setdefault(row["attempt_id"], [0.0, 0.0])
+            points[0] += float(row.get("score") or 0)
+            points[1] += float(row.get("max_points", 1))
         domain_points = []
         for index, attempt in enumerate(filtered_attempts, start=1):
-            rows_for_attempt = [
-                row
-                for row in filtered_rows
-                if row.get("attempt_id") == attempt.get("id")
-                and (row.get("domain") or "Non classé").strip() == selected_domain
-                and row.get("is_correct") is not None
-            ]
-            if not rows_for_attempt:
-                continue
-            score = sum(float(row.get("score") or 0) for row in rows_for_attempt)
-            pct = round((score / sum(r.get("max_points", 1) for r in rows_for_attempt)) * 100, 1)
-            domain_points.append((index, pct, attempt.get("quiz_title", "")))
+            score, possible = totals.get(attempt["id"], (0, 0))
+            if possible > 0:
+                domain_points.append((index, round(100 * score / possible, 1), attempt.get("quiz_title", "")))
 
-        if domain_points:
+        if len(domain_points) >= 2:
             fig_domain, ax_domain = plt.subplots(figsize=(9, 4))
             ax_domain.plot(
                 [point[0] for point in domain_points],
@@ -1926,8 +1752,8 @@ def render_global_progress(
             )
             ax_domain.set_ylim(0, 100)
             ax_domain.set_xlabel("Tentative")
-            ax_domain.set_ylabel("Réussite du domaine (%)")
-            ax_domain.set_title(selected_domain)
+            ax_domain.set_ylabel("Réussite (%)")
+            ax_domain.set_title(topic or selected_domain, wrap=True)
             ax_domain.set_xticks([point[0] for point in domain_points])
             ax_domain.grid(axis="y", alpha=0.25)
             st.pyplot(fig_domain)
@@ -1991,118 +1817,28 @@ def build_improvement_plan(domain_summary: Dict[str, Dict[str, Any]], cognitive_
     return plan
 
 
-def _chart_labels_values(summary: Dict[str, Dict[str, Any]]) -> tuple[List[str], List[float]]:
-    labels = []
-    values = []
-    for label, data in summary.items():
-        if data.get("max_score", 0) > 0:
-            labels.append(label)
-            values.append(float(data.get("percentage", 0)))
-    return labels, values
-
-
-def render_pie_chart(domain_summary: Dict[str, Dict[str, Any]]) -> None:
-    labels, values = _chart_labels_values(domain_summary)
-    if not labels:
-        st.info("Camembert indisponible : aucun domaine corrigé automatiquement.")
-        return
-
-    # Le camembert représente la part relative des points obtenus par domaine.
-    point_labels = []
-    point_values = []
-    for label, data in domain_summary.items():
-        if data.get("score", 0) > 0:
-            point_labels.append(label)
-            point_values.append(float(data.get("score", 0)))
-
-    if not point_values:
-        point_labels = labels
-        point_values = [1 for _ in labels]
-
-    fig, ax = plt.subplots(figsize=(4.8, 4.8))
-    ax.pie(point_values, labels=point_labels, autopct="%1.0f%%", startangle=90)
-    ax.axis("equal")
-    st.pyplot(fig)
-
-
-def render_radar_chart(domain_summary: Dict[str, Dict[str, Any]]) -> None:
-    labels, values = _chart_labels_values(domain_summary)
-    if len(labels) < 2:
-        st.info("Radar indisponible : il faut au moins 2 domaines renseignés.")
-        return
-
-    angles = [n / float(len(labels)) * 2 * math.pi for n in range(len(labels))]
-    values_closed = values + values[:1]
-    angles_closed = angles + angles[:1]
-
-    fig = plt.figure(figsize=(5.8, 5.8))
-    ax = plt.subplot(111, polar=True)
-    ax.plot(angles_closed, values_closed, linewidth=2)
-    ax.fill(angles_closed, values_closed, alpha=0.15)
-    ax.set_xticks(angles)
-    ax.set_xticklabels(labels)
-    ax.set_ylim(0, 100)
-    ax.set_yticks([20, 40, 60, 80, 100])
-    ax.set_yticklabels(["20", "40", "60", "80", "100"])
-    st.pyplot(fig)
-
-
-def render_cognitive_bar_chart(cognitive_summary: Dict[str, Dict[str, Any]]) -> None:
-    labels, values = _chart_labels_values(cognitive_summary)
-    if not labels:
-        st.info("Graphique cognitif indisponible : aucun niveau cognitif corrigé automatiquement.")
-        return
-
-    fig, ax = plt.subplots(figsize=(7, 3.8))
-    ax.bar(labels, values)
-    ax.set_ylim(0, 100)
-    ax.set_ylabel("Réussite (%)")
-    ax.set_xlabel("Compétence cognitive")
-    ax.set_title("Résultat par compétence cognitive")
-    for index, value in enumerate(values):
-        ax.text(index, min(value + 2, 100), f"{value:.0f}%", ha="center")
-    plt.xticks(rotation=20, ha="right")
-    st.pyplot(fig)
-
-
-def render_domain_table(domain_summary: Dict[str, Dict[str, Any]]) -> None:
-    rows = []
-    for domain, data in sorted(domain_summary.items(), key=lambda kv: kv[1].get("percentage", 0)):
-        rows.append(
-            {
-                "Domaine": domain,
-                "Réussite": f"{data.get('percentage', 0)}%",
-                "Score": f"{round(data.get('score', 0), 2)} / {round(data.get('max_score', 0), 2)}",
-                "Questions": data.get("total_questions", 0),
-                "À corriger": data.get("manual_count", 0),
-            }
-        )
-
-    if rows:
-        st.dataframe(rows, width="stretch", hide_index=True)
-    else:
-        st.info("Aucun domaine exploitable.")
-
-
 def render_attempt_report(attempt: Dict[str, Any], details: List[Dict[str, Any]], show_learner: bool = True) -> None:
     percentage = round(float(attempt.get("percentage") or 0), 1)
     recommended_level = attempt.get("recommended_level") or recommendation_from_percentage(percentage)
     score = round(float(attempt.get("score") or 0), 2)
     max_score = round(float(attempt.get("max_score") or 0), 2)
 
-    domain_summary = compute_domain_summary(details)
+    from utils.subdomain_chart import display_rows
+    chart_rows = display_rows(details, attempt.get("quiz_title", ""))
+    domain_summary = compute_domain_summary(chart_rows)
     cognitive_summary = compute_cognitive_summary(details)
     improvement_plan = build_improvement_plan(domain_summary, cognitive_summary)
 
     st.markdown("### Synthèse visuelle")
 
     col1, col2, col3, col4 = st.columns(4)
-    col1.metric("Score global", f"{percentage}%")
-    col2.metric("Niveau conseillé", recommended_level)
-    col3.metric("Score", f"{score} / {max_score}")
+    col1.metric("Score global", f"{percentage}%" if max_score else "Non évalué")
+    col2.metric("Niveau conseillé", recommended_level if max_score else "—")
+    col3.metric("Score", f"{score} / {max_score}" if max_score else "—")
     col4.metric("À corriger", attempt.get("manual_count") or 0)
 
-    st.progress(min(max(percentage / 100, 0), 1))
+    if max_score:
+        st.progress(min(max(percentage / 100, 0), 1))
 
     if show_learner:
         st.write(f"**Apprenant :** {attempt.get('learner_name', '')} ({attempt.get('learner_email', '')})")
@@ -2110,26 +1846,12 @@ def render_attempt_report(attempt: Dict[str, Any], details: List[Dict[str, Any]]
 
     st.write(f"**Quiz :** {attempt.get('quiz_title', '')}")
 
-    st.markdown("### Visualisation des résultats")
-    chart_col1, chart_col2 = st.columns(2)
+    render_result_visuals(domain_summary, cognitive_summary, chart_rows)
 
-    with chart_col1:
-        st.markdown("#### Répartition des points obtenus")
-        render_pie_chart(domain_summary)
-
-    with chart_col2:
-        st.markdown("#### Radar par domaine")
-        render_radar_chart(domain_summary)
-
-    st.markdown("#### Compétences cognitives")
-    render_cognitive_bar_chart(cognitive_summary)
-
-    st.markdown("### Résultat par domaine")
-    render_domain_table(domain_summary)
-
-    st.markdown("### Pistes de travail personnalisées")
-    for item in improvement_plan:
-        st.warning(item)
+    if max_score:
+        st.markdown("### Pistes de travail personnalisées")
+        for item in improvement_plan:
+            st.warning(item)
 
     self_assessment_answers = [
         answer for answer in details
@@ -2153,6 +1875,8 @@ def render_attempt_report(attempt: Dict[str, Any], details: List[Dict[str, Any]]
                     st.caption(f"Réponse : {answer.get('user_answer_json') or '-'}")
                 st.info("Cette question mesure votre perception de maîtrise et n’entre pas dans le score.")
 
+    from utils import decision_tools
+    decision_tools.render_report(details)
     st.markdown("### Réponses détaillées")
     for answer in details:
         if answer.get("question_type") == "self_assessment":
@@ -2186,9 +1910,14 @@ def render_attempt_report(attempt: Dict[str, Any], details: List[Dict[str, Any]]
                     st.caption(snapshot["source_excerpt"])
             elif snapshot.get("domain_player") or domain_player.workshop_mode(snapshot):
                 from utils.domain_attempt_ui import render_answer_summary, render_structured_correction
+                if snapshot.get("decision"):
+                    answer = decision_tools.report_answer(answer)
                 if render_structured_correction(snapshot, answer):
                     # The complete saved correction already includes the key,
                     # skill and revision advice. Never append generic feedback.
+                    continue
+                from utils import qcm80_feedback
+                if qcm80_feedback.render(snapshot, answer):
                     continue
                 render_answer_summary(snapshot, answer)
             else:
@@ -3359,15 +3088,57 @@ def render_manual_scenario_editor() -> Dict[str, Any]:
     }
 
 
-def trainer_app() -> None:
-    st.title("Espace formateur")
-    st.caption("Création, import enrichi, sauvegarde, restitutions, résultats et exports.")
+_PROGRESS_PAGE = "Tableau de bord CDPO"
+_BOOKLETS_PAGE = "Livrets CDPO"
 
+
+def _progress_enabled():
+    return (get_setting("QA_PROGRESS_V241", "0") or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _booklets_enabled():
+    return (get_setting("QA_BOOKLETS_V243", "0") or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def trainer_app() -> None:
     with st.sidebar:
         st.success("Connecté : formateur")
         st.button("Se déconnecter", on_click=logout, width="stretch")
 
-        space = st.radio("Espace de travail", ["Formation", "Mes stagiaires", "Copies à corriger"])
+        spaces = ["Formation", "Mes stagiaires", results_hub.PAGE, "Copies à corriger"]
+        if _progress_enabled():
+            spaces.append(_PROGRESS_PAGE)
+        if _booklets_enabled():
+            spaces.append(_BOOKLETS_PAGE)
+        space = st.radio("Espace de travail", spaces, key=results_hub.NAV)
+
+    if space == results_hub.PAGE:
+        results_hub.trainer(render_attempt_report, render_global_progress, booklet=_booklets_enabled(), area="trainer")
+        if quiz_progress.enabled():
+            resume_ui.trainer_overview()
+        return
+
+    if space == _BOOKLETS_PAGE and _booklets_enabled():
+        from utils import booklets_ui
+
+        booklets_ui.trainer()
+        return
+
+    if space == "Mes stagiaires" and (get_setting("QA_COHORT_V244", "0") or "").strip() == "1":
+        from utils import progression_ui
+
+        progression_ui._dashboard_shell()
+        enrol_ui.trainer()
+        return
+
+    if space == _PROGRESS_PAGE and _progress_enabled():
+        from utils import progression_ui
+
+        progression_ui.trainer()
+        return
+
+    st.title("Espace formateur")
+    st.caption("Création, import enrichi, sauvegarde, restitutions, résultats et exports.")
 
     if space == "Mes stagiaires":
         enrol_ui.trainer()
@@ -3688,6 +3459,8 @@ Pour une image, renseigne `media_url`, puis éventuellement `media_caption` et `
                 "Excel XLSX est également accepté : utilise les mêmes colonnes que le modèle CSV."
             )
 
+            from utils import decision_tools
+            decision_tools.import_help()
             structured_file = st.file_uploader(
                 "Fichier de questions à importer",
                 type=["csv", "xlsx", "json"],
@@ -3738,10 +3511,14 @@ Pour une image, renseigne `media_url`, puis éventuellement `media_caption` et `
                 m3.metric("Avertissements", import_report.get("warning_count", 0))
 
                 if import_report.get("valid"):
-                    st.success(
-                        "Structure valide : le lot peut être chargé dans Quiz créateur "
-                        "ou ajouté directement à la banque."
-                    )
+                    from utils import decision_mode
+                    if decision_mode.has_decisions(imported_quiz):
+                        st.success("Atelier de décision valide. Charge-le dans Quiz créateur pour garder ses modalités.")
+                    else:
+                        st.success(
+                            "Structure valide : le lot peut être chargé dans Quiz créateur "
+                            "ou ajouté directement à la banque."
+                        )
                 else:
                     st.error(
                         "Le fichier contient des erreurs bloquantes. Corrige-les avant l'import."
@@ -3779,6 +3556,10 @@ Pour une image, renseigne `media_url`, puis éventuellement `media_caption` et `
                         )
 
                 if import_report.get("valid"):
+                    from utils import training_tools
+                    if training_tools.enabled():
+                        from utils import item_check
+                        item_check.render(imported_quiz, "incoming")
                     interactive_candidates = [
                         (i, question)
                         for i, question in enumerate(imported_quiz.get("questions") or [])
@@ -3825,6 +3606,8 @@ Pour une image, renseigne `media_url`, puis éventuellement `media_caption` et `
                             "Ajouter directement à la banque",
                             width="stretch",
                             key="add_industrial_import_to_bank",
+                            disabled=decision_mode.has_decisions(imported_quiz),
+                            help="Les décisions sont attachées au quiz préparé. La banque d’origine reste intacte.",
                         ):
                             result = add_quiz_to_bank(imported_quiz)
                             st.success(
@@ -4635,6 +4418,8 @@ Pour une image, renseigne `media_url`, puis éventuellement `media_caption` et `
     with tab_analysis:
         st.subheader("Analyse pédagogique du support")
         render_analysis(st.session_state.analysis)
+        from utils import training_tools
+        training_tools.trainer()
 
     with tab_quiz:
         st.subheader("Quiz créateur")
@@ -4659,14 +4444,25 @@ Pour une image, renseigne `media_url`, puis éventuellement `media_caption` et `
                     st.metric("Questions sous 70", quality.get("low_quality_count", 0))
                 st.info(quality.get("warning", ""))
 
+            from utils import decision_mode, decision_tools
+            decision_tools.creator(quiz)
             with st.expander("Enregistrer ce quiz dans l'historique local", expanded=True):
                 default_title = quiz.get("quiz_title", "Quiz sans titre")
-                save_title = st.text_input("Titre du quiz", value=default_title, key="save_title")
-                save_module = st.text_input("Module / formation", value="", key="save_module")
-
-                if st.button("Enregistrer le quiz", type="primary", width="stretch"):
+                decision_draft = decision_mode.has_decisions(quiz)
+                suffix = ("_dec_" + hashlib.sha256(default_title.encode()).hexdigest()[:16]) if decision_draft else ""
+                save_title = st.text_input("Titre du quiz", value=default_title, key="save_title"+suffix)
+                save_module = st.text_input("Module / formation", value=quiz["training_scope"] if decision_draft else "",
+                                            key="save_module"+suffix, disabled=decision_draft)
+                saving = quiz
+                invalid_decision = False
+                if decision_draft:
+                    saving = dict(quiz, quiz_title=save_title.strip())
+                    if not save_title.strip() or domain_player.reader(saving) != "atelier":
+                        st.error("Choisis un titre d’entraînement valide, distinct d’un examen ou d’un prétest.")
+                        invalid_decision = True
+                if st.button("Enregistrer le quiz", type="primary", width="stretch", disabled=invalid_decision):
                     saved_id = save_quiz(
-                        quiz=quiz,
+                        quiz=saving,
                         title=save_title,
                         module=save_module,
                         difficulty=difficulty,
@@ -4709,31 +4505,9 @@ Pour une image, renseigne `media_url`, puis éventuellement `media_caption` et `
                     )
 
     with tab_results:
-        st.subheader("Résultats des apprenants")
+        results_hub.trainer(render_attempt_report, render_global_progress, booklet=_booklets_enabled(), area="tab")
         if quiz_progress.enabled():
             resume_ui.trainer_overview()
-        attempts = get_attempts_summary(limit=200, completed_only=True)
-
-        if not attempts:
-            st.info("Aucun résultat enregistré pour le moment.")
-        else:
-            labels = [
-                f"{attempt['created_at']} | {attempt['learner_name']} | "
-                f"{attempt['quiz_title']} | {attempt['percentage']}% | "
-                f"niveau conseillé : {attempt.get('recommended_level') or '-'}"
-                for attempt in attempts
-            ]
-
-            selected_attempt_index = st.selectbox(
-                "Choisir une tentative à afficher",
-                options=list(range(len(attempts))),
-                format_func=labels.__getitem__,
-                key="trainer_result_attempt_select",
-            )
-
-            selected_attempt = attempts[selected_attempt_index]
-            details = get_attempt_answers(selected_attempt["id"])
-            render_attempt_report(selected_attempt, details, show_learner=True)
 
     with tab_history:
         st.subheader("Historique local des quiz")
@@ -4756,6 +4530,10 @@ Pour une image, renseigne `media_url`, puis éventuellement `media_caption` et `
             )
             selected = saved_quizzes[selected_index]
 
+            from utils import training_tools
+            if training_tools.enabled():
+                from utils import item_check
+                item_check.render(load_quiz(selected["id"]), "saved_"+str(selected["id"]), selected["id"])
             from utils.quiz_editor_ui import render_editor
             render_editor(selected["id"], render_test_question, evaluator=evaluate_answer)
 
@@ -6490,11 +6268,19 @@ Pour une image, renseigne `media_url`, puis éventuellement `media_caption` et `
         with col_b7:
             bank_question_type = st.selectbox("Type de question", bank_question_types, key="trainer_bank_question_type")
 
-        bank_title = st.text_input(
-            "Titre du quiz créé",
-            value="Examen généré depuis la banque - 40 questions",
-            key="trainer_bank_title",
-        )
+        bank_decision = st.checkbox("Créer un atelier de décision à partir de QCM à choix unique",
+                                    key="bank_decision_248")
+        if bank_decision:
+            st.caption("Sélectionne la formation et des questions d’entraînement. Les choix uniques "
+                       "demanderont la confiance. Le corrigé reste inchangé. La banque n’est pas modifiée.")
+            bank_title = st.text_input("Titre de l’atelier de décision", "Atelier de décision · Entraînement",
+                                       key="bank_decision_title")
+        else:
+            bank_title = st.text_input(
+                "Titre du quiz créé",
+                value="Examen généré depuis la banque - 40 questions",
+                key="trainer_bank_title",
+            )
 
         auto_save_bank_quiz = st.checkbox(
             "Enregistrer automatiquement ce quiz dans l'historique",
@@ -6502,7 +6288,7 @@ Pour une image, renseigne `media_url`, puis éventuellement `media_caption` et `
             key="auto_save_bank_quiz",
         )
 
-        if st.button("Créer un examen aléatoire depuis la banque", width="stretch"):
+        if st.button("Créer l’atelier de décision" if bank_decision else "Créer un examen aléatoire depuis la banque", width="stretch"):
             selected_questions = select_random_questions_scoped(
                 limit=int(bank_count),
                 training_scope="" if bank_training_scope == "Tous" else bank_training_scope,
@@ -6511,7 +6297,7 @@ Pour une image, renseigne `media_url`, puis éventuellement `media_caption` et `
                 domain="" if bank_domain == "Tous" else bank_domain,
                 subdomain="" if bank_subdomain == "Tous" else bank_subdomain,
                 difficulty="" if bank_difficulty == "Tous" else bank_difficulty,
-                question_type="" if bank_question_type == "Tous" else bank_question_type,
+                question_type="single_choice" if bank_decision else ("" if bank_question_type == "Tous" else bank_question_type),
             )
 
             if not selected_questions:
@@ -6522,18 +6308,29 @@ Pour une image, renseigne `media_url`, puis éventuellement `media_caption` et `
                     title=bank_title,
                     mode="random",
                 )
-                st.session_state.quiz = new_quiz
-                if auto_save_bank_quiz:
+                if bank_decision:
+                    from utils import decision_mode
+                    try:
+                        if not bank_title.strip():
+                            raise ValueError("Le titre de l’atelier est requis.")
+                        new_quiz = decision_mode.prepare(new_quiz, confidence_for_all=True,
+                            scope=bank_training_scope if bank_training_scope != "Tous" else "", title=bank_title)
+                    except ValueError as exc:
+                        st.error(str(exc))
+                        new_quiz = None
+                if new_quiz is not None:
+                    st.session_state.quiz = new_quiz
+                if new_quiz is not None and auto_save_bank_quiz:
                     saved_id = save_quiz(
                         quiz=new_quiz,
                         title=bank_title,
-                        module="Banque de questions",
+                        module=new_quiz["training_scope"] if bank_decision else "Banque de questions",
                         difficulty=bank_difficulty if bank_difficulty != "Tous" else "",
                         source_preview="Quiz généré depuis la banque de questions.",
                     )
                     st.session_state.last_saved_id = saved_id
                     st.success(f"Quiz créé et enregistré. ID : {saved_id}")
-                else:
+                elif new_quiz is not None:
                     st.success("Quiz créé et chargé dans l'onglet Quiz créateur. Tu peux l'enregistrer manuellement.")
 
         st.info(
@@ -6860,10 +6657,10 @@ def learner_app(account=None) -> None:
         or "-"
     )
 
-    if st.session_state.get("learner_page_v21_4") not in [
-        "Passer un quiz / s’entraîner",
-        "Mes résultats et restitutions",
-    ]:
+    pages = ["Passer un quiz / s’entraîner", "Mes résultats et restitutions"]
+    if account and not account.get("continuation_only") and _progress_enabled():
+        pages.append(_PROGRESS_PAGE)
+    if st.session_state.get("learner_page_v21_4") not in pages:
         st.session_state["learner_page_v21_4"] = "Passer un quiz / s’entraîner"
 
     with st.sidebar:
@@ -6874,7 +6671,7 @@ def learner_app(account=None) -> None:
 
         learner_page = st.radio(
             "Navigation",
-            ["Passer un quiz / s’entraîner", "Mes résultats et restitutions"],
+            pages,
             key="learner_page_v21_4",
         )
 
@@ -6886,6 +6683,20 @@ def learner_app(account=None) -> None:
         # The short extension for an ongoing paper does not reopen any other results.
         written_ui.learner_exam(learner, account)
         return
+    if learner_page == _PROGRESS_PAGE and account and _progress_enabled():
+        from utils import progression_ui
+
+        progression_ui.learner(account, learner)
+        return
+    if learner_page == "Passer un quiz / s’entraîner" and account and not account["activities"]:
+        st.info(f"Les épreuves sont fermées. Tu peux consulter tes résultats jusqu’au {account['results_until']}.")
+        learner_page = "Mes résultats et restitutions"
+
+    if learner_page == "Mes résultats et restitutions":
+        results_hub.learner(learner, account, render_attempt_report, render_global_progress,
+                            recommendation_from_percentage)
+        return
+
     resume = bool(account) and quiz_progress.enabled()
     if (resume and learner_page == "Passer un quiz / s’entraîner"
             and resume_ui.run(learner["id"], account["activities"], evaluate_answer,
@@ -6947,10 +6758,6 @@ def learner_app(account=None) -> None:
         if st.button("Se déconnecter", width="stretch", key="qa_v22_13_logout_top"):
             logout()
 
-
-    if learner_page == "Passer un quiz / s’entraîner" and account and not account["activities"]:
-        st.info(f"Les épreuves sont fermées. Tu peux consulter tes résultats jusqu’au {account['results_until']}.")
-        learner_page = "Mes résultats et restitutions"
 
     if learner_page == "Passer un quiz / s’entraîner":
         st.subheader("Choisir et passer un quiz")
@@ -7308,6 +7115,9 @@ def learner_app(account=None) -> None:
                 )
                 selected = saved_quizzes[selected_index]
 
+                if resume and not st.session_state.get("active_attempt_id"):
+                    from utils import training_tools
+                    training_tools.selected_practice(account, selected, drafts)
                 already_started = f"quiz:{selected['id']}" in drafts
                 label = "Démarrer ce quiz"
                 loaded_quiz = None
@@ -7462,91 +7272,6 @@ def learner_app(account=None) -> None:
             f"total={time.perf_counter() - _learner_mode_started:.3f}s",
             flush=True,
         )
-
-    if learner_page == "Mes résultats et restitutions":
-        st.subheader("Mes résultats et restitutions")
-
-        learner_email = learner.get("email", "")
-        attempts = get_attempts_for_learner_email(learner_email, limit=100, completed_only=True)
-        papers = written_ui.results_access(learner, account)
-        paper_by_id = {p["id"]: p for p in papers}
-        written_rows = []
-        for paper in papers:
-            summary, rows = written_ui.progress(paper)
-            summary["recommended_level"] = recommendation_from_percentage(summary["percentage"])
-            attempts.append(summary)
-            written_rows.extend(rows)
-        if papers:
-            attempts.sort(key=lambda a: str(a["created_at"]), reverse=True)
-
-        st.info(
-            f"Profil affiché : {learner_email or '-'} — "
-            f"{len(attempts)} tentative(s) trouvée(s)."
-        )
-
-        if not attempts:
-            st.warning("Aucun résultat enregistré pour ce profil.")
-        else:
-            result_view = st.radio(
-                "Affichage",
-                ["Vue globale", "Vue par tentative"],
-                horizontal=True,
-                key="learner_results_view_v24",
-            )
-
-            if result_view == "Vue globale":
-                _global_started = time.perf_counter()
-                progress_rows = get_progress_answers_for_learner_email(
-                    learner_email,
-                    limit=5000,
-                )
-                render_global_progress(attempts, [*progress_rows, *written_rows])
-                print(
-                    f"[PERF][LEARNER_GLOBAL_RESULTS] "
-                    f"total={time.perf_counter() - _global_started:.3f}s",
-                    flush=True,
-                )
-            else:
-                labels = [
-                    f"{attempt.get('created_at', '')} | {attempt.get('quiz_title', '')} | "
-                    f"{attempt.get('percentage', 0)}% | niveau conseillé : "
-                    f"{attempt.get('recommended_level') or '-'}"
-                    for attempt in attempts
-                ]
-
-                selected_attempt_index = st.selectbox(
-                    "Choisir une tentative à afficher",
-                    options=list(range(len(attempts))),
-                    format_func=labels.__getitem__,
-                    key="learner_result_attempt_select_v21_3",
-                )
-
-                selected_attempt = attempts[selected_attempt_index]
-                if selected_attempt["id"] in paper_by_id:
-                    written_ui.report(paper_by_id[selected_attempt["id"]])
-                    return
-                details = get_attempt_answers(selected_attempt["id"])
-
-                st.success(
-                    f"Tentative sélectionnée : {selected_attempt.get('quiz_title', '')} — "
-                    f"{len(details)} réponse(s) détaillée(s)."
-                )
-
-                try:
-                    render_attempt_report(
-                        selected_attempt,
-                        details,
-                        show_learner=False,
-                    )
-                except Exception as exc:
-                    st.error(f"Erreur pendant l'affichage de la restitution : {exc}")
-                    with st.expander("Diagnostic résultat", expanded=True):
-                        st.write("Tentative :", selected_attempt)
-                        st.write("Nombre de réponses détaillées :", len(details))
-                        st.write(
-                            "Exemple de réponse :",
-                            details[0] if details else "Aucune réponse",
-                        )
 
 
 if st.session_state.role is None:

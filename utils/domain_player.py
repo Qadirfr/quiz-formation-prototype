@@ -47,9 +47,19 @@ def reader(quiz):
     explicit = any(q.get("training_mode") not in (None, "") for q in rows)
     scope = str(quiz.get("training_scope") or "").strip().upper()
     title = str(quiz.get("quiz_title") or "")
-    if scope and scope != "CDPO":
+    from utils import decision_mode
+    decision = decision_mode.has_decisions(quiz) or quiz.get("decision_workshop") is True
+    if decision:
+        try:
+            decision_mode.check_workshop(quiz)
+        except (ValueError, TypeError):
+            return "invalid"
+        # Only an explicit training workshop can opt in outside the legacy CDPO catalogue.
+        if not explicit:
+            return "invalid"
+    elif scope and scope != "CDPO":
         return None
-    if not scope and not (re.search(r"\bCDPO\b", title, re.I) or (
+    if not decision and not scope and not (re.search(r"\bCDPO\b", title, re.I) or (
             rows and all(str(q.get("training_scope") or "").upper() == "CDPO" for q in rows))):
         return None
     if not explicit:
@@ -169,6 +179,11 @@ def _valid_question(q):
     if mode != "image" and (q.get("media") or q.get("image_url")):
         return False
     declared = q.get("training_mode")
+    if "decision" in q:
+        if declared != "single" or mode != "single":
+            return False
+        from utils.decision_mode import validate_config
+        validate_config(q["decision"])
     if mode == "scenario":
         return _atelier_graph(q)
     if declared and declared != mode:
@@ -278,6 +293,9 @@ def _public_question(q):
     item = {"id": case_id, "mode": mode, "prompt": prompt}
     if atelier:
         item["difficulty"] = str(q.get("difficulty") or "")
+    if "decision" in q:
+        from utils.decision_mode import public_config
+        item["decision"] = public_config(q["decision"])
     if context:
         item["context"] = context
     image = q.get("presentation_image")
@@ -448,6 +466,9 @@ def _atelier_feedback(question, answer, result):
 
 
 def evaluate(question, answer, evaluate_answer):
+    if "decision" in question:
+        from utils.decision_mode import scored_choice
+        answer = scored_choice(question, answer)
     if answer != UNKNOWN:
         result = evaluate_answer(question, answer)
         if question["type"] == "branching_scenario" and workshop_mode(question):

@@ -568,6 +568,86 @@ def get_progress_answers_for_learner_email(
     return rows
 
 
+def get_selected_progress_answers(
+    attempt_ids, *, learner_email: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Projection de synthèse des seules tentatives terminées et sélectionnées.
+
+    L'appelant fournit les identifiants de quiz autorisés dans sa vue et,
+    côté stagiaire, le login authentifié (jamais une valeur fournie par le
+    tableau). Aucun contenu de réponse ou de copie n'est chargé ici.
+    """
+    from contextlib import closing
+    import sqlite3
+    from utils import db_runtime, quiz_progress
+
+    trainer = learner_email is None
+    quiz_progress._private_context(trainer=trainer)
+    if not trainer:
+        if not isinstance(learner_email, str) or not learner_email.strip():
+            return []
+        learner_email = learner_email.strip().lower()
+
+    # Validate before deduplication (True compares equal to the integer 1).
+    unique = {}
+    for ident in attempt_ids:
+        if type(ident) is not int or not 0 < ident < 2**63:
+            raise ValueError("Identifiant de tentative de quiz non valide.")
+        unique[ident] = None
+    ids = list(unique)
+    if not ids:
+        return []
+
+    pg = _pg()
+    if pg:
+        # Never fall back to public tables when reading learner results.
+        schema = "formation_bilans." if trainer else "formation_stagiaires."
+        client = get_connection()
+    else:
+        schema = ""
+        path = db_runtime.get_sqlite_path().resolve()
+        if not path.is_file():
+            return []
+        client = closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True))
+
+    mark = "%s" if pg else "?"
+    owner = "" if trainer else f"AND l.email = {mark}"
+    # Bound SQL parameters, not answer rows. Keep one connection for the whole
+    # selection; even a large exam must contribute every question to its score.
+    batch_size = 400
+    rows = []
+    with client as conn:
+        if not pg:
+            conn.row_factory = sqlite3.Row
+            tables = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if not {"quiz_attempts", "learners", "learner_answers"} <= tables:
+                return []
+        for start in range(0, len(ids), batch_size):
+            batch = ids[start:start + batch_size]
+            placeholders = ",".join([mark] * len(batch))
+            sql = f"""
+                SELECT qa.id AS attempt_id, qa.quiz_id, qa.quiz_title,
+                       qa.started_at, qa.finished_at, qa.percentage AS attempt_percentage,
+                       la.question_index, la.question_type, la.is_correct, la.score,
+                       la.domain, la.subdomain, la.learning_objective, la.concept_evaluated,
+                       la.cognitive_level, la.competency, la.remediation
+                FROM {schema}quiz_attempts qa
+                JOIN {schema}learners l ON l.id = qa.learner_id
+                JOIN {schema}learner_answers la ON la.attempt_id = qa.id
+                WHERE qa.finished_at IS NOT NULL AND qa.id IN ({placeholders}) {owner}
+            """
+            params = tuple(batch) if trainer else (*batch, learner_email)
+            for record in conn.execute(sql, params):
+                row = dict(record)
+                if row["is_correct"] is not None:
+                    row["is_correct"] = bool(row["is_correct"])
+                row["score"] = float(row["score"] or 0)
+                row["attempt_percentage"] = float(row["attempt_percentage"] or 0)
+                rows.append(row)
+    rows.sort(key=lambda r: (r["started_at"], r["attempt_id"], r["question_index"]))
+    return rows
+
+
 def get_attempt_answers(attempt_id: int) -> List[Dict[str, Any]]:
     init_learner_db()
     if _pg():

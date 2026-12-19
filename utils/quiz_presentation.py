@@ -40,7 +40,7 @@ def render_question_preview(draft, *, quiz, render_generic, index, quiz_id=None,
         cdpo.render_question_preview(draft, quiz=quiz)
     elif qcm80.enabled() and qcm80.candidate(rehearsal):
         if not qcm80.compatible(rehearsal):
-            st.warning("Cette modification n’est pas compatible avec l’examen à trois choix.")
+            st.warning("Cette modification n’est pas compatible avec l’examen à trois ou quatre choix.")
             return
         from utils import qcm80_ui
         if qcm80_ui.preview(rehearsal, start=index-1):

@@ -356,7 +356,7 @@ def learner(learner, account, render_quiz, render_global, recommend):
         written.append(row)
     rows = merge(quizzes, written)
     if not rows:
-        st.info("Aucune évaluation disponible pour le moment.")
+        st.warning("Aucun résultat enregistré pour le moment. Les essais non remis ne sont pas notés.")
         return
     choices = {identity(r): r for r in rows}
     view = st.radio("Affichage", ["Vue globale", "Vue par tentative"], horizontal=True,

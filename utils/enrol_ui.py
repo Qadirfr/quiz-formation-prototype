@@ -67,7 +67,7 @@ def trainer():
     if notice := st.session_state.pop("roster_notice", None):
         st.success(notice)
     groups = {g["name"]: g for g in db.cohorts()}
-    if (get_setting("QA_COHORT_V244", "0") or "").strip() == "1":
+    if (get_setting("QA_COHORT_V244", "1") or "").strip() == "1":
         from utils import cohort_tools
 
         group = cohort_tools.editor(groups, activity_labels)

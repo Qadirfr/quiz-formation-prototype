@@ -20,7 +20,7 @@ _LOG = logging.getLogger(__name__)
 
 def _guard():
     if (db_runtime._record_schema.get() != "formation_bilans" or not st.session_state.get("trainer_proof")
-            or str(db_runtime.get_setting("QA_BOOKLETS_V243", "0")).strip().lower()
+            or str(db_runtime.get_setting("QA_BOOKLETS_V243", "1")).strip().lower()
             not in {"1", "true", "yes", "on"}):
         raise PermissionError("Accès formateur requis.")
 

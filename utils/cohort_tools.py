@@ -16,7 +16,7 @@ _TYPES = {"quiz": "Quiz", "written": "Écrits", "session": "Sessions dirigées"}
 
 
 def enabled():
-    return (db_runtime.get_setting("QA_COHORT_V244", "0") or "").strip() == "1"
+    return (db_runtime.get_setting("QA_COHORT_V244", "1") or "").strip() == "1"
 
 
 def _guard():

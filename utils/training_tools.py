@@ -7,7 +7,7 @@ from utils.db_runtime import get_setting
 
 
 def enabled():
-    return (get_setting("QA_TRAINING_V245", "0") or "").strip() == "1"
+    return (get_setting("QA_TRAINING_V245", "1") or "").strip() == "1"
 
 
 def scope_code(value):

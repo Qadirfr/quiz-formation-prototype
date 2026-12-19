@@ -3093,11 +3093,11 @@ _BOOKLETS_PAGE = "Livrets CDPO"
 
 
 def _progress_enabled():
-    return (get_setting("QA_PROGRESS_V241", "0") or "").strip().lower() in {"1", "true", "yes", "on"}
+    return (get_setting("QA_PROGRESS_V241", "1") or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _booklets_enabled():
-    return (get_setting("QA_BOOKLETS_V243", "0") or "").strip().lower() in {"1", "true", "yes", "on"}
+    return (get_setting("QA_BOOKLETS_V243", "1") or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def trainer_app() -> None:
@@ -3124,7 +3124,7 @@ def trainer_app() -> None:
         booklets_ui.trainer()
         return
 
-    if space == "Mes stagiaires" and (get_setting("QA_COHORT_V244", "0") or "").strip() == "1":
+    if space == "Mes stagiaires" and (get_setting("QA_COHORT_V244", "1") or "").strip() == "1":
         from utils import progression_ui
 
         progression_ui._dashboard_shell()

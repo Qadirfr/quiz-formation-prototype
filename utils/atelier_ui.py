@@ -14,6 +14,7 @@ import streamlit.components.v1 as components
 
 from utils import domain_player as player
 from utils.atelier_feedback import feedback
+from utils import decision_mode
 
 
 WIDGET = Path(__file__).with_name("atelier_widget")
@@ -57,7 +58,13 @@ def workshop_layout(quiz):
 
     # No inferred subject labels for mixed sections or unfamiliar decks.
     n = len(questions)
-    original = domain == "Domaine 1" and n == 40 and len(domains) <= 1
+    decision = decision_mode.has_decisions(quiz) or quiz.get("decision_workshop") is True
+    if decision:
+        scope = str(quiz.get("training_scope") or "CDPO")
+        if domain == "CDPO":
+            domain = scope
+        heading = title or question_domain or scope
+    original = not decision and domain == "Domaine 1" and n == 40 and len(domains) <= 1
     chapters = []
     for start in range(0, n, 10):
         end = min(start + 10, n)
@@ -65,7 +72,10 @@ def workshop_layout(quiz):
         if original:
             caption = _D1_CHAPTERS[start // 10]
         chapters.append({"title": caption, "start": start, "end": end})
-    return {"heading": heading, "domain": domain, "chapters": chapters}
+    layout = {"heading": heading, "domain": domain, "chapters": chapters}
+    if decision:
+        layout["scope"] = scope
+    return layout
 
 
 def public_deck(questions, preview):
@@ -93,7 +103,15 @@ def _mark(q, view, raw, evaluator):
         # Only the validated coordinates, not arbitrary fields sent with a point.
         answer["values"] = native["points"]
     result = player.evaluate(q, native, evaluator)
-    return {**feedback(q, view, native, result), "answer": answer}
+    mark = {**feedback(q, view, native, result), "answer": answer}
+    if "decision" in q:
+        extra = decision_mode.validate_response(q["decision"], raw.get("decision", {}), skipped=answer["unknown"])
+        if not answer["unknown"]:
+            answer["decision"] = extra
+            mark["decision"] = decision_mode.describe(q["decision"], extra, result["is_correct"])
+    elif "decision" in raw:
+        raise ValueError("Cette question ne demande pas de justification.")
+    return mark
 
 
 def _first_open(marks, total, adding=None):
@@ -151,8 +169,11 @@ def process(event, state, questions, shown, evaluator, *, version, attempt_id, f
     if attempt_id > 0 and action == "finish":
         if len(marks) != len(questions):
             raise ValueError("Valide tous les cas avant d’enregistrer le bilan.")
-        return {i + 1: player._decode(q, view, marks[str(i)]["answer"])
-                for i, (q, view) in enumerate(zip(questions, shown))}
+        answers = {}
+        for i, (q, view) in enumerate(zip(questions, shown)):
+            raw = marks[str(i)]["answer"]
+            answers[i + 1] = decision_mode.final_answer(q, raw, player._decode(q, view, raw))
+        return answers
     i = event.get("index")
     if type(i) is not int or not 0 <= i < len(questions):
         raise ValueError("Sélectionne un cas de cet atelier.")

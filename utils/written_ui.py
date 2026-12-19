@@ -3,6 +3,7 @@
 from contextlib import nullcontext
 import json
 from datetime import datetime, timezone
+from math import fsum
 from zoneinfo import ZoneInfo
 from pathlib import Path
 import sqlite3
@@ -71,22 +72,20 @@ def _access(learner, nested=False):
     return [(db.learner_copy(email, code), code) for code in tokens.values()]
 
 
-def _new_report(paper):
-    from utils.written_receipt import domains, OPINION
-    scores = domains(paper)
-    st.metric("Note publiée", f"{sum(x for x, _ in scores.values()):g} / 75")
-    for col, (name, (score, maximum)) in zip(st.columns(len(scores)), scores.items()):
-        col.metric(name, f"{score:g} / {maximum}")
-        col.progress(min(1., score / maximum))
+def _published_feedback(paper, *, trainer):
+    from utils.written_receipt import OPINION
+
+    st.markdown("### Bilan du formateur")
     for k, label in OPINION.items():
         st.markdown(f"**{label}**")
         st.text(paper["opinion"][k])
+    st.markdown("### Correction détaillée")
     for q in paper["questions"]:
         n = str(q["number"])
         mark = paper["marks"][n]
         with st.expander(f"Q{n} · {q['title']} · {mark['score']:g} / {q['points']}"):
             st.text(q["task"])
-            st.markdown("**Ta réponse**")
+            st.markdown("**Réponse remise**" if trainer else "**Ta réponse**")
             st.text(paper["answers"].get(n) or "Sans réponse")
             st.markdown("**Retour du formateur**")
             st.text(mark["comment"] or "—")
@@ -164,18 +163,32 @@ def _timed_exam(account, token, paper):
     _timed_editor(account, token, paper)
 
 
-def report(paper):
+def report(paper, *, trainer=False):
+    """Same published report in the results list, exam view and trainer archive."""
+    if paper.get("state") != "published":
+        st.info("En attente de correction.")
+        return
+    from utils.results_visuals import compute_domain_summary, render_result_visuals
+    from utils.subdomain_chart import display_rows
+
+    summary, details = progress(paper)
+    rows = display_rows(details, paper.get("title", ""))
+    st.markdown("### Synthèse visuelle")
+    score, rate = st.columns(2)
+    rate.metric("Score global", f"{summary['percentage']:g} %".replace(".", ","))
+    score.metric("Note publiée", f"{summary['score']:g} / {summary['max_score']:g}".replace(".", ","))
+    st.progress(min(max(summary["percentage"] / 100, 0), 1))
+    render_result_visuals(compute_domain_summary(rows), None, rows)
+
     if paper.get("opinion"):
-        return _new_report(paper)
+        return _published_feedback(paper, trainer=trainer)
     qs = paper["questions"]
-    total = sum(paper["marks"][str(q["number"])]["score"] for q in qs)
-    maximum = sum(q["points"] for q in qs)
-    st.metric("Note publiée", f"{total:g} / {maximum}")
+    st.markdown("### Correction détaillée")
     for q, key in zip(qs, paper["correction"]):
         number = str(q["number"])
         mark = paper["marks"][number]
         with st.expander(f"Q{number} · {q['title']} · {mark['score']:g}/{q['points']}"):
-            st.write("**Ta réponse**")
+            st.write("**Réponse remise**" if trainer else "**Ta réponse**")
             st.text(paper["answers"].get(number, "") or "Sans réponse")
             st.write("**Commentaire du formateur**")
             st.text(mark["comment"] or "Aucun commentaire ajouté.")
@@ -271,44 +284,61 @@ def learner_exam(learner, account=None):
 
 
 def results_access(learner, account=None):
-    with st.expander("Copies d’examen écrit"):
-        unlocked = enrolment.returned_papers(account) if account else _access(learner, nested=True)
-        for paper, _ in unlocked:
-            if paper["state"] == "submitted":
-                st.info(f"{paper['title']} · En attente de correction.")
-            elif paper["state"] == "published":
-                st.success(f"{paper['title']} · Correction publiée.")
-    return [p for p, _ in unlocked if p["state"] == "published"]
+    # For registered learners, a single timeline replaces the separate paper list.
+    unlocked = enrolment.returned_papers(account) if account else _access(learner)
+    return [p for p, _ in unlocked if p["state"] in {"published", "submitted"}]
 
 
-def progress(paper):
+def _question_scores(paper):
     details = []
     for q in paper["questions"]:
         mark = paper["marks"][str(q["number"])]
         details.append(
             dict(
                 attempt_id=paper["id"],
-                domain=q["domain"],
-                subdomain=q["title"],
+                domain=q.get("domain") or "Non classé",
+                subdomain=q.get("subdomain") or q.get("title") or "",
                 cognitive_level="Rédaction argumentée",
                 question_type="written",
-                question_text=q["task"],
+                question_text=q.get("task", ""),
                 is_correct=mark["score"] == q["points"],
                 score=mark["score"],
                 max_points=q["points"],
             )
         )
-    total = sum(d["score"] for d in details)
-    maximum = sum(d["max_points"] for d in details)
+    return details
+
+
+def progress(paper):
+    details = _question_scores(paper)
+    total = fsum(d["score"] for d in details)
+    maximum = fsum(d["max_points"] for d in details)
     summary = dict(
         id=paper["id"],
-        quiz_title=paper["title"],
-        created_at=str(paper["published_at"]),
+        quiz_title=paper.get("title", ""),
+        created_at=str(paper.get("published_at") or paper.get("submitted_at") or ""),
         score=total,
         max_score=maximum,
         percentage=round(100 * total / maximum, 1),
     )
     return summary, details
+
+
+def _trainer_answers(questions, paper):
+    """A read-only view of the submitted texts, never scratch or redacted Coach texts."""
+    answered = sum(bool(paper["answers"].get(str(q["number"]), "").strip()) for q in questions)
+    with st.expander(f"Consulter les réponses remises · {answered} / {len(questions)}",
+                     expanded=paper["state"] == "published"):
+        with st.container(height=320, border=False):
+            for i, q in enumerate(questions):
+                if i:
+                    st.divider()
+                n = q["number"]
+                st.markdown(f"**Q{n:02} · {q['title']}**")
+                st.text(q["task"])
+                st.caption("Réponse remise")
+                answer = paper["answers"].get(str(n), "")
+                st.text(answer if answer.strip() else "Sans réponse")
 
 
 def _trainer_exports(exam, paper):
@@ -319,14 +349,17 @@ def _trainer_exports(exam, paper):
     ident = paper["id"]
     view = dict(paper, questions=exam["questions"], title=exam["title"])
     with st.container(horizontal=True):
-        st.download_button("Exporter la copie remise (JSON)",
-            json.dumps(written_exchange.make_copy(exam["correction"]["subject"], paper), ensure_ascii=False, indent=2),
-            file_name=f"COPIE_{ident}.json", mime="application/json", on_click="ignore")
         st.download_button("Copie lisible et imprimable", printable(view),
             file_name=f"LECTURE_{ident}.html", mime="text/html", on_click="ignore")
         if paper["state"] == "published":
             st.download_button("Télécharger le bilan imprimable", printable(view, result=True),
                 file_name=f"bilan-{ident}.html", mime="text/html", on_click="ignore")
+        with st.popover("Archive de la copie"):
+            st.write("Le fichier COPIE contient les réponses originales, sans barème. "
+                     "Ce n’est pas le fichier à transmettre au Coach.")
+            st.download_button("Exporter la copie remise (JSON)",
+                json.dumps(written_exchange.make_copy(exam["correction"]["subject"], paper), ensure_ascii=False, indent=2),
+                file_name=f"COPIE_{ident}.json", mime="application/json", on_click="ignore")
 
 
 def trainer():
@@ -386,28 +419,37 @@ def trainer():
     if not rows:
         st.info("Aucune copie remise pour cette épreuve.")
         return
-    roster = {r["id"]: r for r in rows}
+    # Stable within each status; retain explicit choices after publication.
+    roster = {r["id"]: r for r in sorted(rows, key=lambda x: x["state"] != "submitted")}
     statuses = {"submitted": "À corriger", "published": "Publiée"}
+    published = st.session_state.pop("written_published_now", None)
+    if published and published[0] == slug and published[1] in roster:
+        # Sorting by state changes positions on publication: keep the exact copy open.
+        st.session_state["written_selected_" + slug] = published[1]
     ident = st.selectbox(
         "Copie remise",
         list(roster),
+        key="written_selected_" + slug,
         format_func=lambda i: f"{roster[i]['login']} · {_date(roster[i]['submitted_at'])} · {statuses[roster[i]['state']]}",
     )
     paper = db.staff_copy(slug, code, ident)
+    if paper["state"] == "published":
+        from utils.results_hub import published_shortcut
+        published_shortcut(slug, ident)
     if db.timed(slug):
         from utils import written_review_ui
+        if paper["state"] == "published":
+            st.success("Correction publiée · lecture seule. Pour corriger avec le Coach, "
+                       "choisis une copie « À corriger ».")
+        _trainer_answers(qs, paper)
         _trainer_exports(exam, paper)
         exceeded = [str(n) for n, cap in enumerate(paper["limits"], 1)
                     if cap and len(paper["answers"].get(str(n), "").split()) > cap]
         if exceeded:
             st.warning("Remise à échéance : texte intégral conservé au-delà de la limite pour Q" + ", Q".join(exceeded))
         if paper["state"] == "published":
-            st.success("Correction publiée.")
-            from utils import written_review
-            grid = written_review.read(slug, code, ident)
-            st.download_button("Exporter la grille interne", json.dumps(written_review.export_grid(exam, grid), ensure_ascii=False),
-                               file_name=f"VALIDEE_{ident}.json", mime="application/json", on_click="ignore")
-            report(dict(paper, questions=qs, title=exam["title"]))
+            written_review_ui.published_history(exam, code, paper)
+            report(dict(paper, questions=qs, title=exam["title"]), trainer=True)
         else:
             written_review_ui.render(exam, code, paper)
         return
@@ -425,7 +467,7 @@ def trainer():
     )
     if paper["state"] == "published":
         st.success("Correction publiée.")
-        report(dict(paper, questions=qs, correction=exam["correction"]))
+        report(dict(paper, questions=qs, title=exam["title"], correction=exam["correction"]), trainer=True)
         return
     if st.session_state.pop("written_saved_" + ident, False):
         st.success("Correction en cours enregistrée.")
@@ -465,6 +507,8 @@ def trainer():
         try:
             db.grade(slug, code, ident, revision, marks, publish)
             st.session_state["written_saved_" + ident] = not publish
+            if publish:
+                st.session_state["written_published_now"] = (slug, ident)
         except db.ExamError as exc:
             st.error(str(exc))
         else:

@@ -273,6 +273,9 @@ def read_json_quiz(uploaded_file) -> Dict[str, Any]:
         "note",
         "Quiz charge depuis un fichier JSON. Validation recommandee avant ajout a la banque.",
     )
+    from utils import decision_mode
+    if decision_mode.has_decisions(quiz):
+        return decision_mode.prepare(quiz)
     return quiz
 
 
@@ -699,18 +702,28 @@ def rows_to_quiz(rows: List[Dict[str, Any]], filename: str = "quiz") -> Dict[str
                 if item.strip()
             ]
 
+        from utils import decision_mode
+        try:
+            config = decision_mode.from_columns(row, get_value)
+        except ValueError as exc:
+            raise ValueError(f"Q{len(questions)+1} : {exc}") from exc
+        if config is not None:
+            question["decision"] = config
         questions.append(question)
 
     if not questions:
         raise ValueError("Aucune question n'a ete trouvee. Verifie la colonne 'question'.")
 
-    return {
+    quiz = {
         "quiz_title": title,
         "analysis_summary": "Quiz importe depuis un fichier CSV ou Excel structure.",
         "questions": questions,
         "quality_summary": build_quality_summary(questions),
         "note": "Quiz charge depuis un fichier. La mise en forme, l'historique, la passation et les restitutions sont disponibles.",
     }
+    if decision_mode.has_decisions(quiz):
+        return decision_mode.prepare(quiz)
+    return quiz
 
 
 def read_quiz_table(uploaded_file) -> Dict[str, Any]:
@@ -752,6 +765,9 @@ def validate_imported_quiz(quiz: Dict[str, Any]) -> Dict[str, Any]:
     if not isinstance(questions, list) or not questions:
         errors.append("Le quiz ne contient aucune question exploitable.")
         questions = []
+    from utils import decision_mode, domain_player
+    if decision_mode.has_decisions(quiz) and domain_player.reader(quiz) != "atelier":
+        errors.append("Atelier de décision incompatible : vérifie la formation, le type et les modalités.")
 
     for index, question in enumerate(questions, start=1):
         q_errors: List[str] = []

@@ -4,7 +4,7 @@
 const labels = {
   single: "Choix unique", true_false: "Vrai ou faux", multiple: "Sélection multiple", fill: "Texte à compléter",
   match: "Appariement", order: "Remise en ordre", scenario: "Scénario à embranchements",
-  sort: "Tri de cartes", image: "Image cliquable",
+  sort: "Tri de cartes", image: "Image cliquable", decision: "Mise en situation décisionnelle",
 };
 const legacy = {
   single_choice: labels.single, fill_blank: labels.fill, true_false: labels.true_false,
@@ -18,7 +18,7 @@ const nav = document.getElementById("nav");
 const formats = document.getElementById("formats");
 const summary = document.getElementById("summary");
 let args, parentOrigin, scope, pending, timeout, responseKey, failedMark;
-let questions = [], drafts = [], marks = {};
+let questions = [], drafts = [], marks = {}, decisions = [];
 let index = 0, page = "case", error = "";
 
 function el(tag, css = "", text) {
@@ -137,13 +137,120 @@ function letter(i) {
 }
 
 function choices(q, values, hint) {
-  hint.textContent = "Choisis une réponse.";
+  hint.textContent = hasDecision(q) ? "Choisis une seule réponse." : "Choisis une réponse.";
   q.options.forEach((text, i) => {
     const selected = values.includes(i), key = "choice-" + i;
     const b = option(text, selected ? "✓" : letter(i), selected, key, () => change([i], key));
     b.dataset.choice = i;
   });
   return values.length === 1;
+}
+
+function hasDecision(q) {
+  return q.mode === "single" && Boolean(q.decision);
+}
+
+function formatOf(q) {
+  return hasDecision(q) ? "decision" : q.mode;
+}
+
+// Keep each unvalidated explanation with the option it refers to, in this
+// frame only. Neither keyboard input nor switching cases submits an answer.
+function decisionFields(config, optionIndex) {
+  const cache = decisions[index];
+  const draft = cache[optionIndex] ??= {};
+  const panel = el("div", "decision-fields");
+
+  function group(title, required, css) {
+    const field = el("fieldset", css);
+    field.disabled = Boolean(pending);
+    const legend = el("legend", "", title);
+    legend.append(el("span", "small", required ? " · obligatoire" : " · facultatif"));
+    field.append(legend);
+    panel.append(field);
+    return field;
+  }
+  function ready() {
+    if (config.confidence && !draft.confidence) return false;
+    if (!config.required || config.justification === "none") return true;
+    return config.justification === "choice"
+      ? Number.isInteger(draft.justification) : Boolean(draft.justification?.trim());
+  }
+  function refresh() {
+    paper.querySelector(".actions .main").disabled = Boolean(pending) || !ready();
+  }
+  function toggles(group, entries, key, attr) {
+    const buttons = el("div", "decision-picks");
+    for (const [value, label] of entries) {
+      const active = draft[key] === value;
+      const pick = button(label, () => {
+        if (pending || marks[index]) return;
+        if (draft[key] === value && key === "justification" && !config.required) delete draft[key];
+        else draft[key] = value;
+        for (const b of buttons.children) {
+          const chosen = b.dataset[attr] === String(draft[key]);
+          b.setAttribute("aria-pressed", String(chosen));
+          b.classList.toggle("on", chosen);
+        }
+        refresh();
+      }, active ? "on" : "", false, active);
+      pick.dataset[attr] = value;
+      buttons.append(pick);
+    }
+    group.append(buttons);
+  }
+  if (config.confidence) {
+    toggles(group("Confiance dans ta décision", true, "confidence"),
+      [["high", "Élevée"], ["medium", "Moyenne"], ["low", "Faible"]], "confidence", "confidence");
+  }
+  if (config.justification === "text" || config.justification === "choice") {
+    const text = config.justification === "text";
+    const prompt = config.prompt || (text ? "Quel fait motive ta décision ?" : "Quel argument motive ta décision ?");
+    const field = group(prompt, config.required, "justification");
+    const note = el("div", "small reason-note");
+    note.id = "reason-note";
+    note.append(el("span", "", args.preview ? "Justification hors barème · Aperçu sans enregistrement."
+      : "Justification transmise au formateur, hors barème."));
+    if (text) {
+      const input = el("textarea");
+      input.id = "reason";
+      input.setAttribute("aria-label", prompt);
+      input.setAttribute("aria-describedby", "reason-note");
+      input.required = Boolean(config.required);
+      input.maxLength = 600;
+      input.rows = 3;
+      input.value = draft.justification ?? "";
+      const count = el("span", "", input.value.length + " / 600");
+      input.oninput = () => {
+        if (pending || marks[index]) return;
+        draft.justification = input.value;
+        count.textContent = input.value.length + " / 600";
+        refresh();
+      };
+      note.append(count);
+      field.append(input);
+    } else {
+      toggles(field, config.arguments.map((text, i) => [i, text]), "justification", "argument");
+      if (!config.required) note.append(el("span", "", "Reclique pour retirer ton choix."));
+    }
+    field.append(note);
+  }
+  if (panel.childElementCount) paper.append(panel);
+  return ready();
+}
+
+function caseAnswer(q, values) {
+  const answer = {unknown: false, values};
+  if (!hasDecision(q)) return answer;
+  const draft = decisions[index][values[0]] ?? {};
+  const details = {};
+  if (q.decision.confidence && draft.confidence) details.confidence = draft.confidence;
+  if (q.decision.justification === "choice" && Number.isInteger(draft.justification))
+    details.justification = draft.justification;
+  if (q.decision.justification === "text" && draft.justification?.trim())
+    details.justification = draft.justification.trim();
+  if (Object.keys(details).length) answer.decision = details;
+  return answer;
 }
 
 function multiple(q, values, hint) {
@@ -324,6 +431,26 @@ function scenario(q, values) {
   return false;
 }
 
+function decisionSummary(box, decision) {
+  if (!decision) return;
+  const section = el("section", "teach decision-summary");
+  if (decision.confidence) section.append(el("p", "", "Confiance déclarée : " + decision.confidence));
+  if (decision.diagnosis) section.append(el("strong", "", decision.diagnosis));
+  if (decision.justification) {
+    const wording = el("p", "reason-copy");
+    wording.append(el("b", "", "Ta justification · "), decision.justification);
+    section.append(wording);
+  }
+  if (section.childElementCount) box.append(section);
+}
+
+function reflection(box, decision) {
+  if (!decision?.reflection) return;
+  const section = el("section", "teach practice");
+  section.append(el("h3", "", "Pour aller plus loin"), el("p", "", decision.reflection));
+  box.append(section);
+}
+
 function correction(q, mark) {
   const box = el("section", mark.ok ? "answer" : "answer warn");
   box.id = "answer";
@@ -333,12 +460,14 @@ function correction(q, mark) {
   if (mark.sections?.length) {
     box.append(el("b", "", "Ta réponse"));
     for (const line of mark.selected) box.append(rich(el("p"), line));
+    decisionSummary(box, mark.decision);
     for (const {title, body, kind} of mark.sections) {
       const part = el("section", "teach " + kind);
       part.append(el("h3", "", title));
       for (const line of body.split(/\n+/)) part.append(rich(el("p"), line));
       box.append(part);
     }
+    reflection(box, mark.decision);
     paper.append(box);
     return;
   }
@@ -353,8 +482,10 @@ function correction(q, mark) {
     } else items.append(rich(el("li"), line.replace(/^([✓✗] )?\d+\. /u, "$1")));
   }
   if (items.childElementCount) box.append(items);
+  decisionSummary(box, mark.decision);
   if (mark.explanation) box.append(rich(el("p"), mark.explanation));
   if (mark.remediation) box.append(rich(el("small"), mark.remediation));
+  reflection(box, mark.decision);
   paper.append(box);
 }
 
@@ -363,7 +494,7 @@ function showCase() {
   const values = mark?.answer?.values ?? drafts[index];
   const top = el("div", "top");
   const suffix = q.difficulty ? "   ·   " + q.difficulty : "";
-  top.append(el("span", "tag", labels[q.mode]), el("span", "small",
+  top.append(el("span", "tag", labels[formatOf(q)]), el("span", "small",
     "Cas " + (index + 1) + " / " + questions.length + suffix));
   paper.append(top);
   if (q.context?.text) paper.append(rich(el("div", "context"), q.context.text));
@@ -398,6 +529,8 @@ function showCase() {
   if (mark) {
     if (mark.answer?.unknown) hint.textContent = "Je ne sais pas encore";
     correction(q, mark);
+  } else if (ready && hasDecision(q)) {
+    ready = decisionFields(q.decision, values[0]);
   }
   const actions = el("div", "actions");
   actions.append(button("Précédente", () => go("case", index - 1), "flat", index === 0));
@@ -412,7 +545,7 @@ function showCase() {
   } else {
     actions.append(button("Je ne sais pas encore", () => submit("mark", {index, answer: {unknown: true, values: []}}), "flat"),
       button(pending?.action === "mark" ? "Validation…" : "Valider",
-        () => submit("mark", {index, answer: {unknown: false, values}}), "main", !ready));
+        () => submit("mark", {index, answer: caseAnswer(q, values)}), "main", !ready));
   }
   paper.append(actions);
   if (args.preview && (q.source_id || q.id || q.objective)) {
@@ -421,7 +554,7 @@ function showCase() {
     if (q.source_id) info.append("Source " + q.source_id + " · " + (legacy[q.source_type] || q.source_type || labels[q.mode]));
     if (q.id) {
       if (q.source_id) info.append(el("br"));
-      info.append("Variante " + q.id + " · " + labels[q.mode]);
+      info.append("Variante " + q.id + " · " + labels[formatOf(q)]);
     }
     details.append(el("summary", "", "Repères formateur"), info, rich(el("p"), q.objective));
     paper.append(details);
@@ -459,11 +592,27 @@ function showReport() {
     if (window.confirm("Effacer les réponses de l’aperçu et recommencer ?")) submit("reset");
   }, "flat"));
   paper.append(actions);
-  if (misses.length) paper.append(el("h2", "review", "Points à revoir"));
-  for (const i of misses) {
+  const priority = misses.filter(i => hasDecision(questions[i]) && marks[i].answer?.decision?.confidence === "high");
+  if (priority.length) {
+    const block = el("section", "decision-priority");
+    block.append(el("h2", "", "À revoir en priorité"),
+      el("p", "", priority.length === 1 ? "Une erreur malgré une confiance élevée." :
+        priority.length + " erreurs malgré une confiance élevée."));
+    for (const i of priority) {
+      const link = button("Cas " + (i + 1), () => go("case", i));
+      link.dataset.priority = i + 1;
+      link.title = marks[i].objective || questions[i].prompt;
+      block.append(link);
+    }
+    paper.append(block);
+  }
+  const others = misses.filter(i => !priority.includes(i));
+  if (others.length) paper.append(el("h2", "review", priority.length ? "Autres points à revoir" : "Points à revoir"));
+  for (const i of others) {
     const title = marks[i].objective || questions[i].prompt;
     paper.append(button((i + 1) + " · " + title, () => go("case", i), "opt"));
   }
+  if (args.layout.scope && args.layout.scope !== "CDPO") return;
   const ref = el("p", "small", "Références RGPD · ");
   ["Champ et définitions", "Principes et licéité", "Droits des personnes"].forEach((text, i) => {
     const link = el("a", "", text);
@@ -480,14 +629,14 @@ function showFormats() {
   paper.append(el("span", "tag", args.preview ? "Repères formateur" : args.layout.domain),
     el("h1", "", "Explorer les formats"), el("p", "", "Chaque bouton ouvre un cas. Le numéro identifie sa place dans l’atelier."));
   if (args.preview && questions.every(q => legacy[q.source_type])) {
-    const changed = questions.filter(q => legacy[q.source_type] !== labels[q.mode]).length;
+    const changed = questions.filter(q => legacy[q.source_type] !== labels[formatOf(q)]).length;
     const context = el("div", "context");
     context.append(el("b", "", changed + " modalités adaptées sur " + questions.length + "."),
       " Les autres cas conservent leur format. Les variantes sont distinctes des fiches de la banque.");
     paper.append(context);
   }
   for (const [mode, label] of Object.entries(labels)) {
-    const ids = questions.map((_, i) => i).filter(i => questions[i].mode === mode);
+    const ids = questions.map((_, i) => i).filter(i => formatOf(questions[i]) === mode);
     if (!ids.length) continue;
     const section = el("details"), summary = el("summary");
     summary.append(el("b", "", label + " · " + ids.length));
@@ -527,7 +676,7 @@ function render() {
     // A lost acknowledgement may mean that this exact choice is already locked.
     // Do not allow a second, different selection before resolving the retry.
     formats.disabled = summary.disabled = true;
-    for (const control of document.querySelectorAll("main button, main select, main input")) {
+    for (const control of document.querySelectorAll("main button, main select, main input, main textarea")) {
       control.disabled = true;
     }
   }
@@ -624,11 +773,13 @@ window.addEventListener("message", event => {
   error = next.error || "";
   if (fresh || (action === "reset" && !error)) {
     drafts = questions.map(() => []);
+    decisions = questions.map(() => ({}));
     page = next.resumable && count() === questions.length ? "report" : "case";
     index = Math.max(0, Math.min(questions.length - 1, next.resume_at ?? ((next.number || 1) - 1)));
   }
   render();
   if (action === "mark" && marks[index]) {
+    decisions[index] = {};
     revealCorrection(document.getElementById("answer"));
   }
 });

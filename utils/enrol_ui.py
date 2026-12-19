@@ -67,15 +67,23 @@ def trainer():
     if notice := st.session_state.pop("roster_notice", None):
         st.success(notice)
     groups = {g["name"]: g for g in db.cohorts()}
-    name = st.selectbox(
-        "Promotion", list(groups) + [None], format_func=lambda x: x or "Créer une promotion"
-    )
-    group = groups.get(name)
-    if not group:
-        _settings(None)
-        return
-    with st.expander("Calendrier et activités ouvertes"):
-        _settings(group)
+    if (get_setting("QA_COHORT_V244", "1") or "").strip() == "1":
+        from utils import cohort_tools
+
+        group = cohort_tools.editor(groups, activity_labels)
+        if not group:
+            return
+        name = group["name"]
+    else:
+        name = st.selectbox(
+            "Promotion", list(groups) + [None], format_func=lambda x: x or "Créer une promotion"
+        )
+        group = groups.get(name)
+        if not group:
+            _settings(None)
+            return
+        with st.expander("Calendrier et activités ouvertes"):
+            _settings(group)
     st.caption(
         "Le stagiaire se connecte avec son identifiant et son code personnel. Tu lui transmets son invitation."
     )

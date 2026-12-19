@@ -4,6 +4,7 @@ No Coach connection: the teacher explicitly prepares, downloads and imports file
 The service, not this UI or an imported total, authorizes each change and publication.
 """
 import json
+import re
 from contextlib import nullcontext
 from datetime import datetime
 from decimal import Decimal
@@ -55,6 +56,15 @@ def _date(value):
 def _download(label, obj, filename, key):
     st.download_button(label, json.dumps(obj, ensure_ascii=False, indent=2, allow_nan=False),
                        file_name=filename + ".json", mime="application/json", key=key, on_click="ignore")
+
+
+def _series(exam):
+    """Filename hint only: never change the request, its IDs or its reference."""
+    number = str(exam["correction"]["key"].get("subject_number", ""))
+    if re.fullmatch(r"[0-9]{1,4}", number):
+        return number.zfill(2)
+    match = re.match(r"cdpo-red-([0-9]{1,4})(?:-|$)", exam["slug"])
+    return match.group(1).zfill(2) if match else "ecrit"
 
 
 def _error(exc):
@@ -161,7 +171,9 @@ class _Desk:
                 self.state["conflict"] = True
             return
         st.session_state.pop(self.state_key, None)
-        if action != "publish":
+        if action == "publish":
+            st.session_state["written_published_now"] = (self.exam["slug"], self.paper["id"])
+        else:
             message = _ACTIONS[action] + (" · Aucune publication." if action == "approve" else ".")
             if action == "import" and self.proposal:
                 message = "Proposition identique. Les décisions et les notes sont inchangées."
@@ -193,6 +205,9 @@ class _Desk:
                     st.button("Abandonner mes saisies", on_click=self.discard, key=self.scope + "discard")
         elif "message" in self.state:
             st.success(self.state["message"])
+        elif self.state["page"] == 0 and not self.proposal and not self.count:
+            st.info("Pour une correction assistée, ouvre « Échanges avec le Coach » avant de valider "
+                    "la première note. Pour corriger manuellement, utilise le barème ci-dessous.")
         else:
             st.caption("Enregistre tes modifications avant de changer de copie ou de quitter.")
         for key in list(st.session_state):
@@ -365,7 +380,11 @@ class _Desk:
     def exchange(self):
         packet = self.grid.get("request")
         st.markdown("#### DPO Training Coach")
-        st.caption("Échange manuel et facultatif. Aucun fichier n’est envoyé automatiquement au Coach.")
+        st.caption("Aucun envoi automatique. Seuls le fichier DEMANDE et sa consigne sont destinés au Coach.")
+        if self.exam["correction"]["consigne"].strip() == "Recette fictive hors ligne.":
+            st.error("Cette ancienne démonstration ne contient pas la consigne du Coach. "
+                     "Utilise la nouvelle copie de recette ou corrige manuellement.")
+            return
         if packet:
             reference = packet["modele_retour"]["reference"]
             st.write(f"**Demande préparée** · Référence {reference[:12]}")
@@ -374,12 +393,17 @@ class _Desk:
                 for n, data in enumerate(packet["questions"], 1):
                     st.write(f"**Question {n}**")
                     st.text(data["answer"] or "Sans réponse")
-            filename = f"DEMANDE_{self.key['subject_number']}_{reference[:12]}"
-            _download("Télécharger la demande JSON", packet, filename, self.scope + "download")
-            st.write("Joins uniquement le fichier DEMANDE au Coach et copie cette consigne :")
-            st.code(self.exam["correction"]["consigne"], language=None, wrap_lines=True)
+            filename = f"DEMANDE_{_series(self.exam)}_{reference[:12]}"
+            with st.container(horizontal=True):
+                _download("Télécharger la demande JSON", packet, filename, self.scope + "download")
+                st.download_button("Télécharger la consigne", packet["consigne"],
+                                   file_name="Consigne_DPO_Training_Coach.txt", mime="text/plain",
+                                   key=self.scope + "instruction", on_click="ignore")
+            st.write("Joins le fichier DEMANDE au Coach et copie cette consigne dans ton message :")
+            st.code(packet["consigne"], language=None, wrap_lines=True)
         if not self.proposal and not self.count:
-            with st.expander("Relire les réponses et préparer la demande" if not packet else "Modifier la demande"):
+            with st.expander("Relire les réponses et préparer la demande" if not packet else "Modifier la demande",
+                             expanded=not packet):
                 st.warning("Supprime les noms et renseignements confidentiels des textes libres. "
                            "Ces modifications ne changent pas la copie remise. Si nécessaire, corrige sans IA.")
                 if packet:
@@ -404,10 +428,14 @@ class _Desk:
                 self.receive(False)
         elif self.count:
             st.info("Tu as déjà validé des notes. Termine cette correction manuellement.")
+        elif not packet:
+            st.caption("Après la préparation, tu pourras télécharger la demande et la consigne, "
+                       "puis importer la proposition du Coach.")
         else:
             st.markdown("#### Importer la proposition de mon agent")
-            st.caption("Sélectionne le fichier de proposition, même s’il s’appelle REVUE, ou colle le JSON complet. "
-                       "Le rapprochement vérifie la référence et les critères, pas l’identité de l’auteur.")
+            st.caption("Choisis le JSON final renvoyé par le Coach (qa.cdpo.proposition.v1), ou colle son contenu. "
+                       "La référence et les critères sont contrôlés, pas l’identité de l’auteur. "
+                       "Après cet import, une proposition différente ne pourra plus remplacer la première.")
             self.receive(False)
 
     def receive(self, resume):
@@ -432,27 +460,52 @@ class _Desk:
                  "Ne la transmets ni au stagiaire ni au Coach.")
         reference = (self.proposal["reference"] if self.proposal else
                      sha256(str(self.paper["id"]).encode()).hexdigest())
-        filename = f"REVUE_{self.key['subject_number']}_{reference[:12]}_v{self.grid['version']}"
+        filename = f"REVUE_{_series(self.exam)}_{reference[:12]}_v{self.grid['version']}"
         _download("Exporter la grille JSON", review.export_grid(self.exam, self.grid), filename, self.scope + "grid")
         with st.expander("Reprendre une correction"):
             st.warning("Exporte d’abord ta grille. Reprendre une correction remplace la revue de cette copie, "
                        "sans publier son résultat.")
             self.receive(True)
-        st.markdown("#### Historique privé")
-        st.caption("Heure de Paris · Les commentaires internes ne sont pas transmis au stagiaire.")
-        events = self.review.get("history", [])
-        if not events:
-            st.caption("Aucune modification enregistrée.")
-        for event in reversed(events):
-            action = event.get("action", "")
-            title = _ACTIONS.get(action, _DECISIONS.get(action, "Mise à jour"))
-            question = event.get("question") or event.get("question_id")
-            prior = event.get("previous") or {}
-            st.text(f"{_date(event.get('at'))} · {title}" + (f" · Question {question}" if question else ""))
-            if isinstance(prior, dict) and prior.get("status"):
-                st.text(f"Décision précédente : {_status(prior)} · {_fmt(prior.get('score'))} points")
-                if prior.get("reason"):
-                    st.text(prior["reason"])
+        _history_log(self.review)
+
+
+def _history_log(record):
+    st.markdown("#### Historique privé")
+    st.caption("Heure de Paris · Les commentaires internes ne sont pas transmis au stagiaire.")
+    events = record.get("history", [])
+    if not events:
+        st.caption("Aucune modification enregistrée.")
+    for event in reversed(events):
+        action = event.get("action", "")
+        title = _ACTIONS.get(action, _DECISIONS.get(action, "Mise à jour"))
+        question = event.get("question") or event.get("question_id")
+        prior = event.get("previous") or {}
+        st.text(f"{_date(event.get('at'))} · {title}" + (f" · Question {question}" if question else ""))
+        if isinstance(prior, dict) and prior.get("status"):
+            st.text(f"Décision précédente : {_status(prior)} · {_fmt(prior.get('score'))} points")
+            if prior.get("reason"):
+                st.text(prior["reason"])
+
+
+def published_history(exam, code, paper):
+    """Private, read-only view. No import, resume, editing or publication controls."""
+    ident = paper["id"]
+    try:
+        grid = review.read(exam["slug"], code, ident)
+    except ExamError as exc:
+        st.warning("Historique indisponible. Le bilan publié reste consultable.")
+        st.text(str(exc))
+        return
+    with st.expander("Grille et historique du formateur · lecture seule"):
+        st.caption("Archive interne : ne la transmets ni au stagiaire ni au Coach.")
+        _download("Exporter la grille interne", review.export_grid(exam, grid),
+                  f"VALIDEE_{ident}", f"written_validated_{ident}")
+        record = grid["review"]
+        for i, decision in enumerate(record["decisions"]):
+            st.text(f"Q{i+1:02} · {_status(decision)} · {_fmt(_score(grid['grades'][i]))} pts")
+            if record["notes"][i]:
+                st.text("Motif interne : " + record["notes"][i])
+        _history_log(record)
 
 
 @st.fragment

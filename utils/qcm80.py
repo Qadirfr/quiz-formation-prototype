@@ -51,20 +51,25 @@ def candidate(quiz):
 
 
 def compatible(quiz):
-    return candidate(quiz) and all(
+    if not candidate(quiz) or not all(
         isinstance(q, dict) and domain_player.can_show_question(q) and q.get("type") == "single_choice"
         and not q.get("presentation_image")
         and all(q.get(k) is None or isinstance(q[k], str) for k in _REPORT_FIELDS)
-        and len(domain_player.visible_choice_positions(q)) == 3 and len(q["options"]) <= 4
+        and len(q["options"]) <= 4
         and str(q.get("correct_answer") or "").strip().upper() in [k for k, _ in domain_player._choices(q)]
         for q in quiz["questions"]
-    )
+    ):
+        return False
+    # Each exam uses one consistent number of choices. A legacy abstention
+    # can occupy any stored position and is never a visible alternative.
+    counts = {len(domain_player.visible_choice_positions(q)) for q in quiz["questions"]}
+    return counts in ({3}, {4})
 
 
 def public_items(quiz):
     """Allowlist, not redaction: do not expose keys, feedback or the server snapshot."""
     if not compatible(quiz):
-        raise ValueError("Le sujet doit comporter 80 questions à trois propositions.")
+        raise ValueError("Les 80 questions doivent toutes proposer trois choix ou toutes en proposer quatre.")
     items = []
     for q in quiz["questions"]:
         prompt, context = domain_player._split_prompt(q)

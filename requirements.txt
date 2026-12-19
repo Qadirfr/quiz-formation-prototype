@@ -16,3 +16,4 @@ python-dotenv>=1.0.0
 streamlit-image-coordinates==0.4.1
 Pillow>=10.0
 jsonschema>=4.21,<5
+reportlab==4.4.10

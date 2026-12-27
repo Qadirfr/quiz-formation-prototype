@@ -141,9 +141,17 @@ def render(scope):
         return
     scope = scope.strip().upper()
     try:
-        if (get_setting("QA_INDEX_V2416", "1") or "").strip() == "1":
-            from utils import enrolment, index_html, index_store, index_learner
-            account = enrolment.account(st.session_state.learner["email"], revision=st.session_state.enrol_revision)
+        from utils import db_runtime, index_store, nav_scope
+        # Older standalone SQLite courses can still have local study aids without
+        # a managed index. Never fall back for an enrolled course or PostgreSQL.
+        standalone = (db_runtime.get_database_mode() == "sqlite" and not nav_scope.enabled()
+                      and get_setting("QA_INDEX_V2416") is None and scope not in index_store.scopes())
+        if not standalone and (get_setting("QA_INDEX_V2416", "1") or "").strip() == "1":
+            from utils import enrolment, index_html, index_learner
+            login = st.session_state.learner.get("email")
+            if not login:
+                return
+            account = enrolment.account(login, revision=st.session_state.enrol_revision)
             record = index_store.for_learner(scope, account, practice=True)
             topics = record["topics"]
             html = index_html.build(scope, topics, record["version"], index_learner.notes_for(scope)) if topics else None

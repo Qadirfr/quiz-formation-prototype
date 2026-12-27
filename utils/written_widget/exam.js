@@ -78,6 +78,46 @@ function nav(i) {
   render();
   send();
 }
+function isoCase(d) {
+  const box = el("section");
+  box.className = "iso-case";
+  el("small", d.org, box);
+  el("h3", d.title, box);
+  el("p", d.mandat, box).className = "mandate";
+  function pane(titleText, expanded = false) {
+    const node = el("details", null, box);
+    node.open = expanded;
+    el("summary", titleText, node);
+    return node;
+  }
+  const context = pane("Contexte et fonctionnement", index === 0);
+  el("p", d.contexte, context);
+  el("p", d.processus, context);
+  el("p", d.regle, pane("P1 · " + d.p1));
+  ["2","3"].forEach(n => {
+    const node = pane("P" + n + " · " + d["p" + n]);
+    const scroller = el("div", null, node);
+    scroller.className = "scroll-tab";
+    scroller.tabIndex = 0;
+    scroller.setAttribute("role","region");
+    scroller.setAttribute("aria-label",d["p"+n]);
+    const table = el("table",null,scroller);
+    const head = el("thead",null,table);
+    const body = el("tbody",null,table);
+    d["t"+n].forEach((row,i)=>{
+      const tr = el("tr",null,i===0 ? head : body);
+      row.forEach((value,k)=>{
+        const cell = el(i===0 || k===0 ? "th" : "td",value,tr);
+        if (!i || !k) cell.scope = i===0 ? "col" : "row";
+      });
+    });
+    el("small",d["leg"+n],node);
+  });
+  el("p",d.piece,pane("P4 · " + d.p4));
+  const help = pane("Méthode et grille de criticité",index === 4);
+  el("p",d.methode,help);
+  el("p",d.tip,help);
+}
 function render() {
   view.replaceChildren();
   if (!review) {
@@ -88,8 +128,13 @@ function render() {
       `Question ${index + 1} sur ${paper.questions.length} · ${q.points} points`,
     ).className = "meta";
     el("h2", q.title);
-    el("h3", "Situation");
-    el("p", q.context);
+    const first = paper.questions[0];
+    if (first.training_scope === "ISO27001_LA" && first.dossier) {
+      isoCase(first.dossier);
+    } else {
+      el("h3", "Situation");
+      el("p", q.context);
+    }
     el("h3", "Travail demandé");
     el("p", q.task);
     const details = el("details");

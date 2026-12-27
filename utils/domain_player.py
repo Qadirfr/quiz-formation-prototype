@@ -57,6 +57,16 @@ def reader(quiz):
         # Only an explicit training workshop can opt in outside the legacy CDPO catalogue.
         if not explicit:
             return "invalid"
+    elif scope == "ISO27001_LA" and quiz.get("iso_daily_v") == 1:
+        # Activer le lecteur existant et son aperçu intégral sur les quatre séries ISO.
+        day = quiz.get("course_day")
+        eligible = (day in (1, 2, 3, 4) and len(rows) == len(questions) == 40
+                    and not explicit and quiz.get("question_set_type") == "Quiz quotidien"
+                    and all(q.get("case_id") == f"ISO27001-LA-J{day}-Q{i:02}"
+                            and q.get("training_scope") == scope and q.get("iso_daily_v") == 1
+                            and q.get("type") == "single_choice" and can_show_question(q)
+                            for i, q in enumerate(rows, 1)))
+        return "classic" if eligible else "invalid"
     elif scope and scope != "CDPO":
         return None
     if not decision and not scope and not (re.search(r"\bCDPO\b", title, re.I) or (

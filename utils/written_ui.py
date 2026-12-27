@@ -362,16 +362,106 @@ def _trainer_exports(exam, paper):
                 file_name=f"COPIE_{ident}.json", mime="application/json", on_click="ignore")
 
 
+def _iso_case_preview(qs, correction):
+    """Only shown after the trainer unlocks an ISO paper. No draft is created."""
+    dossier = qs[0]["dossier"]
+    with st.expander("Consulter la mission et ses quatre pièces"):
+        st.markdown("#### " + dossier["title"])
+        st.info(dossier["mandat"])
+        for name in ("contexte", "processus"):
+            st.write(dossier[name])
+        for i in ("1", "2", "3", "4"):
+            st.markdown("**P" + i + " · " + dossier["p" + i] + "**")
+            if i in ("2", "3"):
+                import pandas as pd
+                rows = dossier["t" + i]
+                st.dataframe(pd.DataFrame(rows[1:], columns=rows[0]), hide_index=True, width="stretch")
+                st.caption(dossier["leg" + i])
+            else:
+                st.write(dossier["regle" if i == "1" else "piece"])
+        st.write(dossier["methode"])
+        st.write(dossier["tip"])
+    with st.expander("Préparer la correction · barème sur 20"):
+        for q, key in zip(qs, correction):
+            st.markdown(f"**{q['number']} · {q['title']} · {q['points']} points**")
+            st.write(q["task"])
+            _criteria(key)
+    st.caption("Le stagiaire ISO accède à cette épreuve avec son invitation. La note et le corrigé deviennent visibles après publication.")
+
+
+def _assigned_login(groups, slug, login):
+    """Preparing a new copy requires a current assignment, not just an old mark."""
+    for row in enrolment.cohorts():
+        if row["name"] in groups and "written:" + slug in json.loads(row["activities"]):
+            if any(a["login"] == login.strip().lower() and a["active"]
+                   for a in enrolment.accounts(row["name"])):
+                return True
+    return False
+
+
+_ISO_INITIAL = frozenset(f"iso27001-la-cas-{num}-v1" for num in ("01", "24", "30"))
+
+
+def _initial_iso_code(slug, value=None):
+    """Allow the authenticated trainer to initialise only a new, unclaimed ISO case."""
+    from utils import db_runtime as runtime
+    if (slug not in _ISO_INITIAL or runtime.get_database_mode() != "postgres"
+            or runtime._record_schema.get() != "formation_bilans"
+            or st.session_state.get("role") != "trainer" or not st.session_state.get("trainer_proof")):
+        return False
+    marker = "initial-iso-2418"
+    if value is None:
+        with db._db() as run:
+            return bool(run("SELECT 1 FROM written_exams WHERE slug=? AND staff_hash=?",
+                            (slug, marker)).fetchone())
+    if not isinstance(value, str) or not 16 <= len(value.strip()) <= 256:
+        return False
+    with db._db(write=True) as run:
+        return bool(run("UPDATE written_exams SET staff_hash=? WHERE slug=? AND staff_hash=? RETURNING slug",
+                        (db.digest(value), slug, marker)).fetchone())
+
+
 def trainer():
+    from utils import results_hub as hub
     st.subheader("Copies à corriger")
-    exams = trainer_labels(db.catalog(include_disabled=True))
+    context = hub._training_context()
+    if context is None:
+        exams = trainer_labels(db.catalog(include_disabled=True))
+        suffix = ""
+    else:
+        exams = {row["slug"]: row["title"] for row in hub._subjects(context, {})}
+        suffix = "_" + hub._key(context)
     if not exams:
-        st.info("Aucune épreuve écrite préparée.")
+        if context is None:
+            st.info("Aucune épreuve écrite préparée.")
+        else:
+            st.info("Aucun écrit pour cette sélection. Vérifie les promotions choisies ou les "
+                    "activités affectées dans « Mes stagiaires ».")
         return
-    slug = st.selectbox("Épreuve écrite", list(exams), format_func=exams.__getitem__)
+    options = {"key": "written_exam" + suffix} if suffix else {}
+    if suffix and st.session_state.get(options["key"]) not in exams:
+        st.session_state.pop(options["key"], None)
+    slug = st.selectbox("Épreuve écrite", list(exams), format_func=exams.__getitem__, **options)
+    if slug not in exams:
+        return
     passkey = "written_staff_" + slug
     if not st.session_state.get(passkey):
-        with st.form("written_staff_unlock", clear_on_submit=True):
+        if _initial_iso_code(slug):
+            st.info("Première ouverture de ce cas ISO. Choisis un code formateur propre à cette épreuve et conserve-le dans ton gestionnaire de mots de passe.")
+            with st.form("written_setup_" + slug, clear_on_submit=True):
+                first = st.text_input("Nouveau code formateur de l’épreuve", type="password", max_chars=256)
+                second = st.text_input("Confirmer le code", type="password", max_chars=256)
+                create = st.form_submit_button("Définir le code et ouvrir les copies")
+            if create:
+                if first != second or len(first.strip()) < 16:
+                    st.error("Saisis deux fois le même code de 16 caractères minimum.")
+                elif _initial_iso_code(slug, first):
+                    st.session_state[passkey] = first.strip()
+                    st.rerun()
+                else:
+                    st.warning("Ce code a déjà été défini. Actualise la page.")
+            return
+        with st.form("written_staff_unlock" + (suffix + slug if suffix else ""), clear_on_submit=True):
             entered = st.text_input("Code formateur de l’épreuve", type="password")
             unlock = st.form_submit_button("Accéder aux copies")
         if unlock:
@@ -384,54 +474,75 @@ def trainer():
                 st.rerun()
         return
     code = st.session_state[passkey]
-    exam = db.staff_exam(slug, code)
+    try:
+        exam = db.staff_exam(slug, code)
+    except db.ExamError:
+        if context is None:
+            raise
+        # A previous grant can become invalid if the subject's code was renewed.
+        st.session_state.pop(passkey, None)
+        st.rerun()
     qs = exam["questions"]
     if db.timed(slug):
         st.caption("Écrit chronométré · 3 h dès le démarrage · 75 points. Affecte l’épreuve dans Mes stagiaires → Calendrier et activités ouvertes.")
         if not db.is_enabled(slug):
             st.warning("Nouveaux départs désactivés. Les copies déjà démarrées conservent leur échéance.")
-    with st.expander("Préparer une copie pour un stagiaire"):
-        with st.form("written_invite_" + slug):
-            login = st.text_input("Identifiant de connexion du stagiaire")
-            st.caption("Limites de rédaction par question. Zéro autorise une réponse de longueur libre.")
-            cols = st.columns(3)
-            limits = [
-                cols[i % 3].number_input(
-                    f"Q{q['number']} · mots maximum", 0, 10000, 0, key=f"written_limit_{slug}_{i}"
-                )
-                for i, q in enumerate(qs)
-            ]
-            create = st.form_submit_button("Enregistrer les limites" if db.timed(slug) else "Créer le code personnel")
-        if create:
-            try:
-                token = db.issue(slug, code, login, limits)
-            except db.ExamError as exc:
-                st.error(str(exc))
-            else:
-                if token:
-                    st.success("Code personnel à transmettre au stagiaire")
-                    st.code(token, language=None)
-                else:
-                    st.success(
-                        "Copie préparée. Le stagiaire y accède avec son invitation lorsque l’épreuve est ouverte."
+    if slug.startswith("iso27001-la-cas-") and qs and qs[0].get("dossier"):
+        _iso_case_preview(qs, exam["correction"])
+    else:
+        with st.expander("Préparer une copie pour un stagiaire"):
+            with st.form("written_invite_" + slug + suffix):
+                login = st.text_input("Identifiant de connexion du stagiaire")
+                st.caption("Limites de rédaction par question. Zéro autorise une réponse de longueur libre.")
+                cols = st.columns(3)
+                limits = [
+                    cols[i % 3].number_input(
+                        f"Q{q['number']} · mots maximum", 0, 10000, 0, key=f"written_limit_{slug}_{i}{suffix}"
                     )
+                    for i, q in enumerate(qs)
+                ]
+                create = st.form_submit_button("Enregistrer les limites" if db.timed(slug) else "Créer le code personnel")
+            if create:
+                try:
+                    if context is not None and not _assigned_login(context[1], slug, login):
+                        raise db.ExamError("Vérifie la promotion sélectionnée, l’invitation et l’affectation de l’écrit.")
+                    token = db.issue(slug, code, login, limits)
+                except db.ExamError as exc:
+                    st.error(str(exc))
+                else:
+                    if token:
+                        st.success("Code personnel à transmettre au stagiaire")
+                        st.code(token, language=None)
+                    else:
+                        st.success(
+                            "Copie préparée. Le stagiaire y accède avec son invitation lorsque l’épreuve est ouverte."
+                        )
     rows = db.submissions(slug, code)
+    if rows and context is not None:
+        allowed = {(r["id"], r["learner_email"]) for r in hub._papers(context, {slug: code})}
+        rows = [r for r in rows if (r["id"], r["login"]) in allowed]
     if not rows:
-        st.info("Aucune copie remise pour cette épreuve.")
+        st.info("Aucune copie remise pour cette épreuve." if context is None else
+                "Aucune copie remise pour cette épreuve dans les promotions sélectionnées.")
         return
     # Stable within each status; retain explicit choices after publication.
     roster = {r["id"]: r for r in sorted(rows, key=lambda x: x["state"] != "submitted")}
     statuses = {"submitted": "À corriger", "published": "Publiée"}
     published = st.session_state.pop("written_published_now", None)
+    selection = "written_selected_" + slug + suffix
+    if suffix and st.session_state.get(selection) not in roster:
+        st.session_state.pop(selection, None)
     if published and published[0] == slug and published[1] in roster:
         # Sorting by state changes positions on publication: keep the exact copy open.
-        st.session_state["written_selected_" + slug] = published[1]
+        st.session_state[selection] = published[1]
     ident = st.selectbox(
         "Copie remise",
         list(roster),
-        key="written_selected_" + slug,
+        key=selection,
         format_func=lambda i: f"{roster[i]['login']} · {_date(roster[i]['submitted_at'])} · {statuses[roster[i]['state']]}",
     )
+    if ident not in roster:
+        return
     paper = db.staff_copy(slug, code, ident)
     if paper["state"] == "published":
         from utils.results_hub import published_shortcut

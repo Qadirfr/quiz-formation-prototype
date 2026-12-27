@@ -12,7 +12,7 @@ import streamlit as st
 from utils import db_runtime, enrolment, written_exam
 
 _PREFIX = "assign_v244_"
-_TYPES = {"quiz": "Quiz", "written": "Écrits", "session": "Sessions dirigées"}
+_TYPES = {"quiz": "Quiz", "written": "Écrits", "session": "Sessions dirigées", "index": "Index"}
 
 
 def enabled():
@@ -299,6 +299,14 @@ def editor(groups, activity_labels):
     _guard()
     state = st.session_state
     focus = state.pop(_PREFIX + "next", None)
+    from utils import nav_scope
+    if nav_scope.active():
+        if focus in nav_scope.groups(nav_scope.active()) and focus not in groups:
+            nav_scope.choose(nav_scope.active(), [focus])
+            state["_nav_select_focus"] = (nav_scope.active(), focus)
+            st.rerun()
+        if state.get(_PREFIX+"target") not in [*groups,""]:
+            state.pop(_PREFIX+"target",None)
     if focus in groups:
         state[_PREFIX + "target"] = focus
     target = st.selectbox("Promotion", [*groups, ""], format_func=lambda k: k or "Créer une promotion",
@@ -311,7 +319,9 @@ def editor(groups, activity_labels):
         st.write("**" + _access(dates, len(_activities(group)), today) +
                  f"** · {len(_activities(group))} activité(s)")
         st.caption(_calendar_text(dates))
-        if not st.toggle("Modifier le calendrier et les activités", key=key + "_edit"):
+        editing = nav_scope.active() and state.get("_nav_page_trainer")=="plan"
+        if not st.toggle("Modifier le calendrier et les activités", value=bool(editing),
+                         key=key + ("_plan_edit" if editing else "_edit")):
             state.pop(_PREFIX + "plan", None)
             state.pop(_PREFIX + "draft", None)
             return group

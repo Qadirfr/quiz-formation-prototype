@@ -139,8 +139,9 @@ from utils.question_schema import audit_action, classify_question, summarize_aud
 
 
 st.set_page_config(
-    page_title="Plateforme quiz local",
+    page_title="Quiz Formation · QA Services",
     page_icon="Q",
+    initial_sidebar_state="auto",
     layout="wide",
 )
 
@@ -1883,8 +1884,26 @@ def render_attempt_report(attempt: Dict[str, Any], details: List[Dict[str, Any]]
             continue
         ok = answer.get("is_correct")
         label = status_label(ok)
-
-        if ok is True:
+        saved_question = answer.get("question_snapshot_json") or {}
+        iso_pre = (isinstance(saved_question, dict) and saved_question.get("training_scope") == "ISO27001_LA"
+                   and str(saved_question.get("case_id", "")).startswith("ISO27001-LA-PRE-"))
+        if iso_pre and saved_question.get("type") == "branching_scenario":
+            answer = dict(answer, selected_feedback=(answer.get("selected_feedback") or "").replace(
+                ".. Conséquence", ". Conséquence"))
+        abstention_iso = False
+        if iso_pre and saved_question.get("type") == "single_choice" and ok is False:
+            from utils.choice_evaluation import resolve_answer_label_and_text
+            _, texte_choisi = resolve_answer_label_and_text(
+                parse_json_text(answer.get("user_answer_json")), saved_question.get("options") or []
+            )
+            abstention_iso = texte_choisi.strip().casefold() == "je ne sais pas encore"
+        if abstention_iso:
+            label = "Abstention"
+            box = st.info
+        elif iso_pre and 0 < float(answer.get("score") or 0) < 1:
+            label = "Partiellement correct"
+            box = st.warning
+        elif ok is True:
             box = st.success
         elif ok is False:
             box = st.error
@@ -1919,6 +1938,9 @@ def render_attempt_report(attempt: Dict[str, Any], details: List[Dict[str, Any]]
                 from utils import qcm80_feedback
                 if qcm80_feedback.render(snapshot, answer):
                     continue
+                render_answer_summary(snapshot, answer)
+            elif iso_pre:
+                from utils.domain_attempt_ui import render_answer_summary
                 render_answer_summary(snapshot, answer)
             else:
                 st.caption(f"Réponse apprenant : {answer['user_answer_json']}")
@@ -1961,6 +1983,9 @@ def render_attempt_report(attempt: Dict[str, Any], details: List[Dict[str, Any]]
 
 def login_screen() -> None:
     render_v22_13_login_home_intro()
+    from utils import nav_scope
+    if nav_scope.enabled():
+        st.caption("Quiz Formation · V24.18 RC2")
 
     if st.query_params.get("epreuve") == "ecrit":
         st.subheader("Examen écrit CDPO")
@@ -3090,6 +3115,21 @@ def render_manual_scenario_editor() -> Dict[str, Any]:
 
 _PROGRESS_PAGE = "Tableau de bord CDPO"
 _BOOKLETS_PAGE = "Livrets CDPO"
+_INDEX_PAGE = "Index pédagogique"
+_BILAN_PAGE = "Bilan pédagogique"
+_ADVICE_PAGE = "Mes conseils"
+
+
+def _orientation_enabled():
+    return (get_setting("QA_ORIENTATION_V2417", "1") or "").strip() == "1"
+
+
+def _index_enabled():
+    return (get_setting("QA_INDEX_V2416", "1") or "").strip() == "1"
+
+
+def _bilan_enabled():
+    return _booklets_enabled() and (get_setting("QA_BILAN_V2416", "1") or "").strip() == "1"
 
 
 def _progress_enabled():
@@ -3101,16 +3141,45 @@ def _booklets_enabled():
 
 
 def trainer_app() -> None:
-    with st.sidebar:
-        st.success("Connecté : formateur")
-        st.button("Se déconnecter", on_click=logout, width="stretch")
+    from utils import nav_scope
+    nav_page = None
+    if nav_scope.enabled():
+        from utils import nav_ui
+        if nav_ui.classic():
+            pass
+        else:
+            nav_page = nav_ui.trainer(logout, progress=_progress_enabled(), books=_booklets_enabled(),
+                                     index=_index_enabled(), review=_bilan_enabled())
+            if not nav_page:
+                return
+    if nav_page:
+        space = {"people":"Mes stagiaires", "plan":"Mes stagiaires", "results":results_hub.PAGE,
+                 "copies":"Copies à corriger", "index":_INDEX_PAGE, "books":_BOOKLETS_PAGE,
+                 "review":_BILAN_PAGE, "detail":_PROGRESS_PAGE}.get(nav_page,"Formation")
+    else:
+        with st.sidebar:
+            st.success("Connecté : formateur")
+            st.button("Se déconnecter", on_click=logout, width="stretch")
 
-        spaces = ["Formation", "Mes stagiaires", results_hub.PAGE, "Copies à corriger"]
-        if _progress_enabled():
-            spaces.append(_PROGRESS_PAGE)
-        if _booklets_enabled():
-            spaces.append(_BOOKLETS_PAGE)
-        space = st.radio("Espace de travail", spaces, key=results_hub.NAV)
+            spaces = ["Formation", "Mes stagiaires", results_hub.PAGE, "Copies à corriger"]
+            if _progress_enabled():
+                spaces.append(_PROGRESS_PAGE)
+            if _booklets_enabled():
+                spaces.append(_BOOKLETS_PAGE)
+            if _index_enabled():
+                spaces.append(_INDEX_PAGE)
+            if _bilan_enabled():
+                spaces.append(_BILAN_PAGE)
+            space = st.radio("Espace de travail", spaces, key=results_hub.NAV)
+
+    if space == _INDEX_PAGE and _index_enabled():
+        from utils import index_trainer
+        index_trainer.trainer()
+        return
+    if space == _BILAN_PAGE and _bilan_enabled():
+        from utils import bilan_ui
+        bilan_ui.trainer()
+        return
 
     if space == results_hub.PAGE:
         results_hub.trainer(render_attempt_report, render_global_progress, booklet=_booklets_enabled(), area="trainer")
@@ -3137,8 +3206,9 @@ def trainer_app() -> None:
         progression_ui.trainer()
         return
 
-    st.title("Espace formateur")
-    st.caption("Création, import enrichi, sauvegarde, restitutions, résultats et exports.")
+    if nav_page is None:
+        st.title("Espace formateur")
+        st.caption("Création, import enrichi, sauvegarde, restitutions, résultats et exports.")
 
     if space == "Mes stagiaires":
         enrol_ui.trainer()
@@ -3194,7 +3264,10 @@ def trainer_app() -> None:
         "8. Banque de questions",
         "9. Sessions",
         "Paramètres accès",
-    ])
+    ], **({"key": "nav_creator_" + nav_page, "default":{
+        "bank":"8. Banque de questions", "settings":"Paramètres accès",
+        "sessions":"9. Sessions", "history":"6. Historique quiz"
+    }.get(nav_page,"1. Source")} if nav_page else {}))
 
     with tab_input:
         st.subheader("Importer ou coller un support de formation")
@@ -6618,8 +6691,18 @@ def check_open_access(login, revision, activities):
         return
     fresh = enrolment.account(login, revision=revision)
     st.session_state.enrol_checked_at = time.monotonic()
-    if not fresh or fresh["activities"] != activities:
+    if (not fresh or fresh["activities"] != activities
+        or fresh.get("index_scopes") != st.session_state.get("_access_index_scopes")):
         st.rerun(scope="app")
+    # Hide an already open reference page when an assessment starts in another tab.
+    shown = st.session_state.get("_qa_index_visible")
+    if shown and st.session_state.get("learner_page_v21_4") == _INDEX_PAGE:
+        from utils import index_learner
+        try:
+            with learner_records():
+                index_learner.permitted(fresh, shown)
+        except PermissionError:
+            st.rerun(scope="app")
 
 
 def _normalized_question_for_report(question):
@@ -6657,31 +6740,58 @@ def learner_app(account=None) -> None:
         or "-"
     )
 
+    from utils import nav_scope
+    iso_pre_only = bool(account and account.get('cohort') and account['cohort'] == os.environ.get('QA_ISO_PRE_COHORT'))
+    opened = None
+    if nav_scope.enabled() and account and not account.get("continuation_only"):
+        from utils import nav_ui
+        if not nav_ui.classic():
+            opened=nav_ui.student(account, learner, logout, progress=_progress_enabled(), books=_booklets_enabled(),
+                                   index=_index_enabled(), review=_orientation_enabled())
+            if opened=="done":
+                return
     pages = ["Passer un quiz / s’entraîner", "Mes résultats et restitutions"]
-    if account and not account.get("continuation_only") and _progress_enabled():
+    if account and not account.get("continuation_only") and _progress_enabled() and not iso_pre_only:
         pages.append(_PROGRESS_PAGE)
-    if st.session_state.get("learner_page_v21_4") not in pages:
-        st.session_state["learner_page_v21_4"] = "Passer un quiz / s’entraîner"
+    if account and not account.get("continuation_only") and _index_enabled():
+        pages.append(_INDEX_PAGE)
+    if account and not account.get("continuation_only") and _orientation_enabled():
+        pages.append(_ADVICE_PAGE)
+    if opened:
+        learner_page = {"index":_INDEX_PAGE, "review":_ADVICE_PAGE, "detail":_PROGRESS_PAGE,
+                        "activities":pages[0],"results":pages[1]}[opened]
+        st.session_state["learner_page_v21_4"]=learner_page
+    else:
+        if st.session_state.get("learner_page_v21_4") not in pages:
+            st.session_state["learner_page_v21_4"] = "Passer un quiz / s’entraîner"
 
-    with st.sidebar:
-        st.image("assets/qa_services_logo_v22_13.svg", use_container_width=True)
-        st.markdown("## QA Services")
-        st.caption("Clarté • Pratique • Excellence")
-        st.divider()
+        with st.sidebar:
+            st.image("assets/qa_services_logo_v22_13.svg", use_container_width=True)
+            st.markdown("## QA Services")
+            st.caption("Clarté • Pratique • Excellence")
+            st.divider()
 
-        learner_page = st.radio(
-            "Navigation",
-            pages,
-            key="learner_page_v21_4",
-        )
+            learner_page = st.radio(
+                "Navigation",
+                pages,
+                key="learner_page_v21_4",
+            )
 
-        st.divider()
-        if st.button("Déconnexion", key="qa_v22_13_nav_logout", width="stretch"):
-            logout()
+            st.divider()
+            if st.button("Déconnexion", key="qa_v22_13_nav_logout", width="stretch"):
+                logout()
 
     if account and account.get("continuation_only"):
         # The short extension for an ongoing paper does not reopen any other results.
         written_ui.learner_exam(learner, account)
+        return
+    if learner_page == _ADVICE_PAGE and account and _orientation_enabled():
+        from utils import orientation_ui
+        orientation_ui.learner(account)
+        return
+    if learner_page == _INDEX_PAGE and account and _index_enabled():
+        from utils import index_learner
+        index_learner.render(account)
         return
     if learner_page == _PROGRESS_PAGE and account and _progress_enabled():
         from utils import progression_ui
@@ -6724,39 +6834,43 @@ def learner_app(account=None) -> None:
             st.warning("Cette version de l’atelier ne peut pas être affichée. Préviens ton formateur.")
             return
 
-    qa_top_left, qa_top_right = st.columns([0.72, 0.28])
-    with qa_top_left:
-        st.title("Espace apprenant")
-        st.caption("Votre espace dédié pour apprendre, vous entraîner et progresser.")
-    with qa_top_right:
-        st.image("assets/qa_services_logo_v22_13.svg", width=210)
+    if opened:
+        st.header("Mes activités")
+        st.text(str(learner_name) + " · " + str(learner_group))
+    else:
+        qa_top_left, qa_top_right = st.columns([0.72, 0.28])
+        with qa_top_left:
+            st.title("Espace apprenant")
+            st.caption("Votre espace dédié pour apprendre, vous entraîner et progresser.")
+        with qa_top_right:
+            st.image("assets/qa_services_logo_v22_13.svg", width=210)
 
-    qa_hero_left, qa_hero_right = st.columns([0.42, 0.58])
-    with qa_hero_left:
-        with st.container(border=True):
-            st.markdown(f"## Bienvenue, {learner_name}")
-            st.markdown(f"**Identifiant :** {learner_identifier}")
-            st.markdown(f"**Groupe :** {learner_group}")
-            st.success("Progresser avec méthode, viser l’excellence.")
+        qa_hero_left, qa_hero_right = st.columns([0.42, 0.58])
+        with qa_hero_left:
+            with st.container(border=True):
+                st.markdown(f"## Bienvenue, {learner_name}")
+                st.markdown(f"**Identifiant :** {learner_identifier}")
+                st.markdown(f"**Groupe :** {learner_group}")
+                st.success("Progresser avec méthode, viser l’excellence.")
 
-    with qa_hero_right:
-        with st.container(border=True):
-            st.image("assets/qa_services_excellence_v22_13.svg", use_container_width=True)
+        with qa_hero_right:
+            with st.container(border=True):
+                st.image("assets/qa_services_excellence_v22_13.svg", use_container_width=True)
 
-    qa_method_1, qa_method_2, qa_method_3 = st.columns(3)
-    with qa_method_1:
-        st.metric("Clarté", "Comprendre")
-    with qa_method_2:
-        st.metric("Pratique", "S’entraîner")
-    with qa_method_3:
-        st.metric("Excellence", "Maîtriser")
+        qa_method_1, qa_method_2, qa_method_3 = st.columns(3)
+        with qa_method_1:
+            st.metric("Clarté", "Comprendre")
+        with qa_method_2:
+            st.metric("Pratique", "S’entraîner")
+        with qa_method_3:
+            st.metric("Excellence", "Maîtriser")
 
-    qa_status_left, qa_status_right = st.columns([0.74, 0.26])
-    with qa_status_left:
-        st.info(f"Connecté : {learner_name} | Identifiant : {learner_identifier} | Groupe : {learner_group}")
-    with qa_status_right:
-        if st.button("Se déconnecter", width="stretch", key="qa_v22_13_logout_top"):
-            logout()
+        qa_status_left, qa_status_right = st.columns([0.74, 0.26])
+        with qa_status_left:
+            st.info(f"Connecté : {learner_name} | Identifiant : {learner_identifier} | Groupe : {learner_group}")
+        with qa_status_right:
+            if st.button("Se déconnecter", width="stretch", key="qa_v22_13_logout_top"):
+                logout()
 
 
     if learner_page == "Passer un quiz / s’entraîner":
@@ -7080,6 +7194,8 @@ def learner_app(account=None) -> None:
 
         else:
             st.markdown("### Quiz préparé")
+            if iso_pre_only and any(k.startswith("written:iso27001-la-cas-") for k in account["activities"]):
+                st.caption("Pour les missions 01, 24 et 30, choisis « Examen écrit » dans le mode de travail.")
             if resume:
                 if ("pre" in account["activities"] and "pre" not in drafts and
                         st.button("Tester le pré-assessment CDPO", type="primary", key="start_cdpo")):
@@ -7095,6 +7211,8 @@ def learner_app(account=None) -> None:
             if not account:
                 return
             saved_quizzes = [r for r in list_saved_quizzes() if f"quiz:{r['id']}" in account["activities"]]
+            if iso_pre_only:
+                saved_quizzes.sort(key=lambda row: row["id"])
             if not saved_quizzes:
                 if not drafts and not (resume and "pre" in account["activities"]):
                     st.warning("Aucun quiz disponible pour le moment.")
@@ -7114,6 +7232,15 @@ def learner_app(account=None) -> None:
                     key="learner_quiz_select",
                 )
                 selected = saved_quizzes[selected_index]
+                if iso_pre_only and selected.get("module") == "ISO27001_LA":
+                    count = selected.get("question_count")
+                    if count == 20:
+                        st.caption("P20+ · 20 décisions · 45 minutes indicatives. Indique ton degré de confiance pour préparer le débrief.")
+                    if count in (28, 40):
+                        minutes = 42 if count == 28 else 60
+                        st.caption(f"ISO/IEC 27001 Lead Auditor · {count} questions · {minutes} minutes indicatives. "
+                                   "Pour un QCM, tu peux choisir « Je ne sais pas encore ». "
+                                   "Les corrections sont accessibles après la remise.")
 
                 if resume and not st.session_state.get("active_attempt_id"):
                     from utils import training_tools
@@ -7297,6 +7424,7 @@ elif st.session_state.role == "learner":
         logout()
     if account:
         st.session_state.enrol_checked_at = time.monotonic()
+        st.session_state["_access_index_scopes"] = account.get("index_scopes")
         check_open_access(account["login"], account["revision"], account["activities"])
         with learner_records():
             learner_app(account)

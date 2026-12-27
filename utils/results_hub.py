@@ -277,25 +277,93 @@ def _title(text, area):
     right.button("Actualiser", key="reload_results_" + area, width="stretch")
 
 
+def _training_context(area="trainer"):
+    """Only the trainer's course pages have a filter. An empty selection stays empty."""
+    if area != "trainer":
+        return None
+    from utils import nav_scope
+    scope = nav_scope.active()
+    return (scope, tuple(nav_scope.selection())) if scope else None
+
+
+def _completed(context, limit):
+    if context is None:
+        return learner_db.get_attempts_summary(limit=limit, completed_only=True)
+    scope, groups = context
+    if not groups:
+        return []
+    # Apply both filters before LIMIT, even when other groups have hundreds of
+    # newer attempts. Only CDPO's original pre-assessment has no catalogue ID.
+    learner_db.init_learner_db()
+    pg = learner_db._pg()
+    mark = "%s" if pg else "?"
+    enrol = "formation_ecrite." if pg else ""
+    catalogue = "public." if pg else ""
+    slots = ",".join(mark for _ in groups)
+    initial = "qa.quiz_id IS NULL OR " if scope == "CDPO" else ""
+    return learner_db._attempts(f"""
+        WHERE qa.finished_at IS NOT NULL AND l.group_name IN ({slots})
+          AND EXISTS (SELECT 1 FROM {enrol}enrol_accounts a
+                      WHERE a.login=l.email AND a.cohort=l.group_name)
+          AND ({initial}EXISTS (SELECT 1 FROM {catalogue}saved_quizzes s
+                                WHERE s.id=qa.quiz_id AND upper(trim(s.module))={mark}))
+    """, (*groups, scope), limit)
+
+
+def _subjects(context, codes):
+    """Assigned and historical exams for the selected groups, one grant per exam."""
+    from utils import nav_scope, progress_written
+    scope, groups = context
+    subjects = {}
+    for group in groups:
+        for item in progress_written.trainer_choices(group, codes):
+            slug = item["slug"]
+            if nav_scope.classify(["written:" + slug], {}) == scope:
+                subjects[slug] = item
+    return list(subjects.values())
+
+
+def _papers(context, codes):
+    if not codes:
+        return []
+    if context is None:
+        return written_history.trainer_attempts(codes)
+    from utils import nav_scope
+    scope, groups = context
+    allowed = {slug: value for slug, value in codes.items()
+               if nav_scope.classify(["written:" + slug], {}) == scope}
+    if not allowed or not groups:
+        return []
+    # Only written_history attaches a group after checking the invitation token.
+    return [row for row in written_history.trainer_attempts(allowed)
+            if row["slug"] in allowed and row["group_name"] in groups]
+
+
 def trainer(render_quiz, render_global, *, area, booklet=False):
     if db_runtime._record_schema.get() != "formation_bilans" or not st.session_state.get("trainer_proof"):
         raise PermissionError("Accès formateur requis.")
     from utils import progression_ui as dash
     if area == "trainer":
         dash._dashboard_shell()
+    context = _training_context(area)
+    target = st.session_state.pop("open_result", None) if area == "trainer" else None
+    if context is not None:
+        area += "_" + _key(context)
     _title("Résultats des apprenants", area)
     focus = "selected_rows_" + area
     learner_key = "results_person_" + area
-    target = st.session_state.pop("open_result", None) if area == "trainer" else None
     try:
-        codes, _ = dash._unlocks(None)
-        papers = written_history.trainer_attempts(codes) if codes else []
+        if context is None:
+            codes, _ = dash._unlocks(None)
+        else:
+            codes, _ = dash._unlocks(None, access=lambda values: _subjects(context, values))
+        papers = _papers(context, codes)
     except Exception as exc:
         _read_error("Épreuves protégées", exc)
         codes, papers = {}, []
     limit_key = "results_size_" + area
     limit = st.session_state.get(limit_key, 200)
-    quizzes = learner_db.get_attempts_summary(limit=limit+1, completed_only=True)
+    quizzes = _completed(context, limit+1)
     rows = merge(quizzes[:limit], papers)
     if not rows:
         st.info("Aucune évaluation disponible avec les accès actuels.")

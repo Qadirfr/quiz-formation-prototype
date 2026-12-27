@@ -12,6 +12,7 @@ from secrets import token_hex
 import streamlit as st
 import streamlit.components.v1 as components
 
+from utils import question_ui
 from utils import domain_player as player
 from utils.atelier_feedback import feedback
 from utils import decision_mode
@@ -264,7 +265,7 @@ def render(quiz, evaluator, *, attempt_id=0, learner_key=None, index=None, progr
     if progress is not None:
         resume = dict(resumable=True, resume_at=_first_open(state["marks"], len(questions)),
                       save_error=state.get("save_error"))
-    component(questions=shown, layout=layout, preview=preview, full_preview=full_preview,
+    component(qa19=question_ui.identity(quiz), questions=shown, layout=layout, preview=preview, full_preview=full_preview,
               number=1 if index is None else index + 1, title=quiz.get("quiz_title", ""),
               marks=state["marks"], version=version, attempt_id=attempt_id, scope=state["scope"],
               request=state["request"], error=state["error"], key=widget_key, default=None, **resume)

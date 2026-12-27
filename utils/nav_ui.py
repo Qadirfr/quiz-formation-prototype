@@ -99,7 +99,7 @@ def _sidebar(code, authorized, logout, features, account=None):
         if st.button("Se déconnecter",key="qa18_logout",width="stretch"):
             logout()
     label = "Formateur" if staff else "Stagiaire"
-    st.html('<div class="n18bar">Quiz Formation<span class="version">V24.18 RC2</span>'
+    st.html('<div class="n18bar">Quiz Formation<span class="version">V24.19 RC1</span>'
             '<span class="activecourse">'+scope.NAMES[code]+'</span>'
             '<span class="role">'+label+'</span></div>')
     return page, routes

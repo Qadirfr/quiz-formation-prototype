@@ -17,6 +17,8 @@ const footer = document.getElementById("footer");
 const nav = document.getElementById("nav");
 const formats = document.getElementById("formats");
 const summary = document.getElementById("summary");
+const banner = document.getElementById("banner");
+const jump = document.getElementById("jump");
 let args, parentOrigin, scope, pending, timeout, responseKey, failedMark;
 let questions = [], drafts = [], marks = {}, decisions = [];
 let index = 0, page = "case", error = "";
@@ -60,6 +62,28 @@ function expandSide(open) {
 nav.onclick = () => expandSide(!side.classList.contains("show"));
 summary.onclick = () => go("report");
 formats.onclick = () => go("formats");
+jump.onchange = () => go("case", jump.selectedIndex);
+
+function position(i) {
+  return args.preview && questions.length === 1 ? args.number || 1 : i + 1;
+}
+
+function showBanner() {
+  const total = args.qa19?.total || questions.length;
+  window.QA19.banner(banner, {
+    course: args.qa19?.course || args.layout.scope || args.layout.domain,
+    title: args.qa19?.title || args.layout.heading || args.title,
+    position: position(index), total, preview: args.preview,
+  });
+  jump.replaceChildren(...questions.map((_, i) => new Option("Question " + position(i) + " sur " + total, String(i))));
+  if (page === "case") jump.selectedIndex = index;
+  else {
+    const active = new Option(page === "report" ? "Bilan" : "Formats", "", false, true);
+    active.disabled = true;
+    jump.append(active);
+  }
+  jump.disabled = Boolean(pending || failedMark || args.save_error === "conflict" || questions.length === 1);
+}
 
 function go(view, next = index) {
   if (pending) return;
@@ -124,11 +148,12 @@ function change(next, focus) {
   target?.focus({preventScroll: true});
 }
 
-function option(text, badge, active, key, fn, disabled = false) {
+function option(text, badge, active, key, fn, disabled = false, host = paper) {
   const b = button("", fn, active ? "opt on" : "opt", disabled || Boolean(marks[index]), active);
+  b.classList.add("qa19-option");
   b.dataset.pick = key;
   b.append(el("span", "", badge), rich(el("div", "wording"), text));
-  paper.append(b);
+  host.append(b);
   return b;
 }
 
@@ -138,11 +163,13 @@ function letter(i) {
 
 function choices(q, values, hint) {
   hint.textContent = hasDecision(q) ? "Choisis une seule réponse." : "Choisis une réponse.";
+  const group = el("div", "qa19-options");
   q.options.forEach((text, i) => {
     const selected = values.includes(i), key = "choice-" + i;
-    const b = option(text, selected ? "✓" : letter(i), selected, key, () => change([i], key));
+    const b = option(text, letter(i) + ".", selected, key, () => change([i], key), false, group);
     b.dataset.choice = i;
   });
+  paper.append(group);
   return values.length === 1;
 }
 
@@ -255,7 +282,7 @@ function caseAnswer(q, values) {
 
 function multiple(q, values, hint) {
   // Native controls keep keyboard focus and the live counter in place while editing.
-  const group = el("div", "multiple");
+  const group = el("div", "multiple qa19-options");
   group.setAttribute("role", "group");
   group.setAttribute("aria-labelledby", "hint");
   const boxes = [];
@@ -275,7 +302,7 @@ function multiple(q, values, hint) {
   }
 
   q.options.forEach((text, i) => {
-    const label = el("label", "opt");
+    const label = el("label", "opt qa19-option");
     const box = el("input");
     box.type = "checkbox";
     box.dataset.choice = i;
@@ -290,7 +317,7 @@ function multiple(q, values, hint) {
       side.querySelector('[aria-current="step"]').classList.toggle("on", values.length > 0);
     };
     boxes.push(box);
-    label.append(box, el("span", "", letter(i)), rich(el("span", "wording"), text));
+    label.append(box, el("span", "", letter(i) + "."), rich(el("span", "wording"), text));
     group.append(label);
   });
   paper.append(group);
@@ -489,16 +516,22 @@ function correction(q, mark) {
   paper.append(box);
 }
 
-function showCase() {
+function showCase(openContext) {
   const q = questions[index], mark = marks[index];
   const values = mark?.answer?.values ?? drafts[index];
   const top = el("div", "top");
   const suffix = q.difficulty ? "   ·   " + q.difficulty : "";
-  top.append(el("span", "tag", labels[formatOf(q)]), el("span", "small",
-    "Cas " + (index + 1) + " / " + questions.length + suffix));
+  top.append(el("span", "qa19-kicker", "Cas " + position(index)),
+    el("span", "small", labels[formatOf(q)] + suffix));
   paper.append(top);
-  if (q.context?.text) paper.append(rich(el("div", "context"), q.context.text));
-  const title = rich(el("h1"), q.prompt);
+  if (q.context?.text) {
+    const context = el("details", "context qa19-context");
+    context.open = openContext;
+    context.dataset.index = index;
+    context.append(rich(el("summary"), q.context.title || "Contexte"), rich(el("p"), q.context.text));
+    paper.append(context);
+  }
+  const title = rich(el("h1", "qa19-prompt"), q.prompt);
   const hint = el("p", "small");
   hint.id = "hint";
   hint.setAttribute("role", "status");
@@ -532,20 +565,23 @@ function showCase() {
   } else if (ready && hasDecision(q)) {
     ready = decisionFields(q.decision, values[0]);
   }
-  const actions = el("div", "actions");
-  actions.append(button("Précédente", () => go("case", index - 1), "flat", index === 0));
+  const sheet = el("div", "qa19-sheet");
+  sheet.append(...paper.childNodes);
+  paper.append(sheet);
+  const actions = el("div", "actions qa19-controls");
+  actions.append(button("Précédente", () => go("case", index - 1), "qa19-prev", index === 0));
   if (args.preview && args.full_preview) {
     actions.append(button("Modifier cette question", () => submit("edit_question", {index}), "flat"));
   }
   if (mark) {
     let next = questions.findIndex((_, i) => i > index && !marks[i]);
     if (next < 0) next = questions.findIndex((_, i) => !marks[i]);
-    actions.append(next < 0 ? button("Voir le bilan", () => go("report"), "main")
-      : button("Cas suivant →", () => go("case", next), "main"));
+    actions.append(next < 0 ? button("Voir le bilan", () => go("report"), "main qa19-next")
+      : button("Cas suivant", () => go("case", next), "main qa19-next"));
   } else {
-    actions.append(button("Je ne sais pas encore", () => submit("mark", {index, answer: {unknown: true, values: []}}), "flat"),
+    actions.append(button("Je ne sais pas encore", () => submit("mark", {index, answer: {unknown: true, values: []}}), "qa19-unknown"),
       button(pending?.action === "mark" ? "Validation…" : "Valider",
-        () => submit("mark", {index, answer: caseAnswer(q, values)}), "main", !ready));
+        () => submit("mark", {index, answer: caseAnswer(q, values)}), "main qa19-next", !ready));
   }
   paper.append(actions);
   if (args.preview && (q.source_id || q.id || q.objective)) {
@@ -667,16 +703,22 @@ function leave() {
 
 function render() {
   formats.disabled = summary.disabled = Boolean(pending);
+  showBanner();
   menu();
+  // Keep the context folded across a choice on this case only.
+  const context = paper.querySelector(".qa19-context");
+  const openContext = !context || Number(context.dataset.index) !== index || context.open;
   paper.replaceChildren();
-  if (page === "case") showCase();
+  paper.classList.toggle("qa19-sheet", page !== "case");
+  if (page === "case") showCase(openContext);
   else if (page === "report") showReport();
   else showFormats();
   if (failedMark || args.save_error === "conflict") {
     // A lost acknowledgement may mean that this exact choice is already locked.
     // Do not allow a second, different selection before resolving the retry.
     formats.disabled = summary.disabled = true;
-    for (const control of document.querySelectorAll("main button, main select, main input, main textarea")) {
+    // The mobile Parcours toggle now lives inside main. It only opens the locked menu.
+    for (const control of document.querySelectorAll("main button:not(#nav), main select, main input, main textarea")) {
       control.disabled = true;
     }
   }
@@ -767,7 +809,6 @@ window.addEventListener("message", event => {
   responseKey = reply;
   args = next;
   questions = next.questions;
-  document.getElementById("workshop-title").textContent = next.layout.heading;
   document.title = next.layout.heading;
   marks = next.marks || {};
   error = next.error || "";

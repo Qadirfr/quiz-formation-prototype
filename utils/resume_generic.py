@@ -6,12 +6,11 @@ a partial ranking, for example, loses empty slots in the grading format.
 """
 from __future__ import annotations
 
-from contextlib import nullcontext
 import json
-from pathlib import Path
 from secrets import token_hex
 
 import streamlit as st
+from utils import question_ui
 
 
 # Only these fields owned by render_test_question may cross a session boundary.
@@ -77,6 +76,49 @@ def _answered(value):
     return bool(value)
 
 
+def _header(quiz, position, scope, *, preview=False):
+    total = len(quiz["questions"])
+
+    def jump():
+        return st.selectbox("Question à afficher", range(total), index=position,
+                            format_func=lambda i: f"Question {i + 1} sur {total}",
+                            key=f"{scope}_nav_{position}",
+                            label_visibility="collapsed")
+
+    return question_ui.banner(quiz, position + 1, scope, jump=jump, preview=preview)
+
+
+def _navigation(scope, position, total, target):
+    with question_ui.section("controls", scope):
+        previous, following = st.columns(2)
+        if previous.button("Précédente", key=f"{scope}_prev_{position}", disabled=not position):
+            target = position - 1
+        if following.button("Suivante", key=f"{scope}_next_{position}", disabled=position + 1 == total):
+            target = position + 1
+
+    return target
+
+
+def preview_saved(quiz, state, render_question):
+    """Ephemeral rehearsal. The trainer has no attempt, checkpoint, submission or result."""
+    scope = state.setdefault("scope", "rehearsal_" + token_hex(12))
+    position = state.get("position", 0)
+    questions = quiz["questions"]
+    question = questions[position]
+    number = position + 1
+    fields = state.setdefault("fields", {})
+    names = _widget_names("preview", f"{scope}_{number}")
+    target = _header(quiz, position, scope, preview=True)
+    with question_ui.sheet(question, scope):
+        _restore(names, fields.get(position, {}), question)
+        render_question(question, number, preview_key=scope)
+    fields[position] = _capture(names)
+    target = _navigation(scope, position, len(questions), target)
+    if target != position:
+        state["position"] = target
+        st.rerun()
+
+
 def render(progress, learner_id, render_question, interactive, complete):
     """Yield the original 1-based answer map only on an explicit final submit."""
     from utils.quiz_progress import Conflict
@@ -99,30 +141,10 @@ def render(progress, learner_id, render_question, interactive, complete):
                all(str(q.get("case_id", "")).startswith("ISO27001-LA-PRE-") for q in questions))
 
     def section(name):
-        return st.container(key="iso28_" + name) if iso_pre else nullcontext()
+        return question_ui.section(name, scope)
 
-    def jump():
-        return st.selectbox("Question à afficher", range(total), index=position,
-                            format_func=lambda i: f"Question {i + 1} sur {total}",
-                            key=f"{scope}_nav_{position}",
-                            label_visibility="collapsed" if iso_pre else "visible")
-
-    if iso_pre:
-        # Keep the native interaction and saved values for all six question formats.
-        # The banner reports position, not a score or an estimate of correctness.
-        st.html("<style>" + Path(__file__).with_name("iso28.css").read_text(encoding="utf-8") + "</style>")
-        with section("banner"):
-            title, picker = st.columns([3, 1.15], vertical_alignment="center")
-            with title:
-                st.html('<div class="iso28_course">ISO/IEC 27001 Lead Auditor</div>'
-                        '<h2>Pré-assessment</h2>')
-            with picker:
-                target = jump()
-            st.html(f'<progress value="{number}" max="{total}" aria-label="Position dans le questionnaire"></progress>')
-    else:
-        st.subheader(progress["quiz"]["quiz_title"])
-        target = jump()
-    with section("sheet"):
+    target = _header(progress["quiz"], position, scope)
+    with question_ui.sheet(question, scope):
         _restore(names, old["fields"] if old else {}, question)
         answer = render_question(question, number, attempt_id=progress["attempt_id"], preview_key=scope)
     fields = _capture(names)
@@ -135,12 +157,7 @@ def render(progress, learner_id, render_question, interactive, complete):
     else:
         entry = None
 
-    with section("controls"):
-        previous, following = st.columns(2)
-        if previous.button("Précédente", key=f"{scope}_prev_{position}", disabled=not position):
-            target = position - 1
-        if following.button("Suivante", key=f"{scope}_next_{position}", disabled=number == total):
-            target = position + 1
+    target = _navigation(scope, position, total, target)
 
     changes = {str(position): entry} if old != entry else {}
     if changes or target != position:

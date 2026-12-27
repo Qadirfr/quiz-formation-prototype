@@ -51,7 +51,7 @@ function control(label, onClick, data, css = "") {
 }
 
 function option(label, selected, mark, onClick, data) {
-  const button = control("", onClick, data, "choice");
+  const button = control("", onClick, data, "choice qa19-option");
   button.setAttribute("aria-pressed", String(selected));
   const symbol = element("span", "marker", selected ? "✓" : mark);
   symbol.setAttribute("aria-hidden", "true");
@@ -278,7 +278,7 @@ function setValues(values, focus) {
 
 function listOfChoices(q, answer) {
   const multi = q.mode === "multiple";
-  const list = element("div", multi ? "list multi" : "list");
+  const list = element("div", multi ? "list qa19-options multi" : "list qa19-options");
   if (multi) {
     list.append(element("p", "instruction",
       "Sélectionne " + q.needed + " propositions. Pour changer un choix, décoche-le d’abord."));
@@ -371,14 +371,14 @@ function slots(q, answer) {
 function ordering(q, answer) {
   const container = element("div");
   container.append(element("p", "instruction", "Sélectionne les étapes dans l’ordre choisi. Tu peux ensuite les déplacer ou les retirer."));
-  const available = element("div", "list");
+  const available = element("div", "list qa19-options");
   q.options.forEach((value, i) => {
     if (answer.values.includes(i)) return;
     const add = control("", () => {
       const values = [...answer.values, i];
       setValues(values, values.length < q.options.length ? "[data-add]" : '[data-remove="' + i + '"]');
-    }, {add: i}, "choice");
-    formatted(add, value);
+    }, {add: i}, "choice qa19-option");
+    add.append(formatted(element("span", "answer-text"), value));
     available.append(add);
   });
   if (available.childElementCount) container.append(available);
@@ -467,7 +467,7 @@ function imageFields(q, answer) {
   regions.dataset.regions = "";
   regions.open = Boolean(described);
   regions.append(element("summary", "", described ? "Ou choisis dans la liste" : "Choisir une zone par son intitulé"));
-  const group = element("div", "list");
+  const group = element("div", "list qa19-options");
   (q.zones || []).forEach((zone, i) => {
     const selected = answer.values.some(p => p.x === zone.x && p.y === zone.y);
     const pick = option(zone.label, selected, String.fromCharCode(65 + i), () => {
@@ -500,7 +500,7 @@ function scenario(q, answer) {
   const {steps, current} = scenarioPath(q, answer.values);
   if (steps.length) {
     const latest = steps[steps.length - 1];
-    const result = element("div", "scenario-step");
+    const result = element("div", "scenario-step qa19-context");
     result.append(element("strong", "", "Décision " + steps.length),
       formatted(element("p"), latest.choice.label));
     if (latest.choice.consequence) result.append(formatted(element("p", "muted"), latest.choice.consequence));
@@ -512,7 +512,7 @@ function scenario(q, answer) {
     const node = q.nodes.find(item => item.id === current);
     if (node) {
       container.append(formatted(element("p", "scenario-text"), node.prompt));
-      const group = element("div", "list");
+      const group = element("div", "list qa19-options");
       node.choices.forEach((choice, i) => {
         group.append(option(choice.label, false, String.fromCharCode(65 + i), () =>
           setValues([...answer.values, choice.id], "[data-scenario-undo]"), {scenarioChoice: i}));
@@ -536,6 +536,7 @@ function answerMap() {
     else if (isComplete(question, answer)) status = "Répondu";
     else if (answer.values.length) status = "À compléter";
     const tile = control("", () => navigate("question", i), {jump: i}, "tile");
+    if (state.screen === "question" && i === state.index) tile.setAttribute("aria-current", "step");
     tile.append(element("strong", "", (i + 1) + " · " + labels[question.mode]), element("span", "status", status));
     tile.setAttribute("aria-label", "Question " + (i + 1) + ", " + labels[question.mode] + ", " + status);
     box.append(tile);
@@ -547,7 +548,7 @@ function appendContext(card, q) {
   if (!q.context) return;
   const text = typeof q.context === "string" ? q.context : q.context.text;
   if (!text) return;
-  const details = element("details", "context");
+  const details = element("details", "context qa19-context");
   details.open = contextOpen ?? !q.context.collapsed;
   details.append(element("summary", "", q.context.title || "Contexte du cas"), formatted(element("p"), text));
   details.addEventListener("toggle", () => { if (details.isConnected) contextOpen = details.open; });
@@ -576,23 +577,30 @@ function questionScreen() {
   const answer = state.answers[i];
   const number = singlePreview() ? args.number || i + 1 : i + 1;
   const header = element("header");
-  header.append(element("strong", "", args.title || "CDPO"), element("span", "",
-    "Question " + number + (singlePreview() ? "" : " sur " + questions.length)));
+  if (!singlePreview()) {
+    const tools = element("div", "qa19-tools");
+    const map = element("details", "quick-map");
+    const counter = element("summary", "qa19-count", "Question " + number + " sur " + questions.length);
+    counter.setAttribute("aria-label", counter.textContent + " · Aller à une question");
+    map.append(counter, answerMap());
+    tools.append(map);
+    header.append(tools);
+  }
+  window.QA19.banner(header, {
+    course: args.qa19?.course || "Quiz Formation",
+    title: args.qa19?.title || args.title || "Questionnaire",
+    position: number,
+    total: args.qa19?.total || questions.length,
+    preview: args.preview,
+  });
   header.tabIndex = -1;
   header.dataset.heading = "";
   root.append(header);
-  if (!singlePreview()) {
-    const progress = element("progress");
-    progress.max = questions.length;
-    progress.value = i + 1;
-    progress.setAttribute("aria-label", "Position dans le quiz");
-    root.append(progress);
-  }
-  const card = element("section", "card question-card");
-  card.append(element("p", "eyebrow", labels[q.mode]));
-  const heading = formatted(element("h1", "prompt" + (q.prompt.length > 150 ? " long" : "")), q.prompt);
-  card.append(heading);
+  const card = element("section", "card question-card qa19-sheet");
+  card.append(element("p", "qa19-kicker", "Question " + number + " · " + labels[q.mode]));
   appendContext(card, q);
+  const heading = formatted(element("h1", "prompt qa19-prompt" + (q.prompt.length > 150 ? " long" : "")), q.prompt);
+  card.append(heading);
   appendIllustration(card, q);
   const fields = {single: listOfChoices, true_false: listOfChoices, multiple: listOfChoices,
     sort: sortFields, match: slots, fill: slots,
@@ -606,28 +614,24 @@ function questionScreen() {
     render();
     focusOn('[data-action="unknown"]');
   }, {action: "unknown"}, answer.unknown ? "selected" : "");
+  skip.classList.add("qa19-option", "qa19-unknown");
   skip.setAttribute("aria-pressed", String(answer.unknown));
   unknown.append(skip);
   card.append(unknown);
+  root.append(card);
   if (!singlePreview()) {
-    const nav = element("nav", "navigation");
+    const nav = element("nav", "navigation qa19-controls");
     nav.setAttribute("aria-label", "Navigation entre les questions");
-    const previous = control("Précédente", () => navigate("question", i - 1), {action: "previous"});
+    const previous = control("Précédente", () => navigate("question", i - 1), {action: "previous"}, "qa19-prev");
     previous.disabled = i === 0;
     const last = i === questions.length - 1;
     const next = control(last ? "Revoir mes réponses" : "Suivante", () => {
       if (last) navigate("review");
       else navigate("question", i + 1);
-    }, {action: "next"}, "primary");
+    }, {action: "next"}, "primary qa19-next");
     next.disabled = !isComplete(q, answer);
     nav.append(previous, next);
-    card.append(nav);
-  }
-  root.append(card);
-  if (!singlePreview()) {
-    const map = element("details", "quick-map");
-    map.append(element("summary", "", "Aller à une question"), answerMap());
-    root.append(map);
+    root.append(nav);
     if (answeredCount() === questions.length && i < questions.length - 1) {
       root.append(control("Revoir mes réponses", () => navigate("review"), {action: "review"}));
     }
@@ -655,8 +659,8 @@ function submitAnswers(submit) {
 }
 
 function reviewScreen() {
-  const card = element("section", "card");
-  card.append(element("p", "eyebrow", args.title || "CDPO"));
+  const card = element("section", "card qa19-sheet");
+  card.append(element("p", "qa19-kicker", args.title || "CDPO"));
   const heading = element("h1", "", "Relire mes réponses");
   heading.tabIndex = -1;
   heading.dataset.heading = "";
@@ -692,9 +696,9 @@ function reviewScreen() {
 
 function render() {
   root.replaceChildren();
-  if (sync) root.append(saveBar());
   if (state.screen === "review" && !singlePreview()) reviewScreen();
   else questionScreen();
+  if (sync) root.append(saveBar());
   saveStatus();
 }
 

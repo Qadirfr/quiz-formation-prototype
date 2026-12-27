@@ -101,7 +101,7 @@ def _structured_key_controls(question, form_key):
     return selected if selected != key else None
 
 
-def _trainer_preview(quiz_id, evaluator):
+def _trainer_preview(quiz_id, evaluator, render_generic=None):
     """Cache only the button metadata; reopen from the saved copy on each test."""
     flag = "domain_full_preview_quiz"
     active = st.session_state.get(flag) == quiz_id
@@ -114,6 +114,10 @@ def _trainer_preview(quiz_id, evaluator):
         mode = domain_player.reader(saved)
         if qcm80.enabled() and qcm80.candidate(saved):
             mode = "qcm80" if qcm80.compatible(saved) else "invalid"
+        elif (mode is None and render_generic and saved.get("questions")
+              and not cdpo.is_prepared_pilot(saved)
+              and all(isinstance(q, dict) for q in saved["questions"])):
+            mode = "native"
         info = dict(quiz_id=quiz_id, mode=mode,
                     count=len(saved.get("questions") or []), at=monotonic())
         if active:
@@ -121,6 +125,7 @@ def _trainer_preview(quiz_id, evaluator):
         st.session_state[_PREVIEW] = info
     if not active:
         info.pop("quiz", None)
+        info.pop("rehearsal", None)
         st.session_state.pop("_qcm80_preview", None)
     if info["mode"] == "invalid":
         st.warning("L’aperçu interactif est indisponible. Vérifie les modalités et la structure des questions.")
@@ -134,7 +139,10 @@ def _trainer_preview(quiz_id, evaluator):
         if not active and st.session_state.get(f"edit_quiz_{quiz_id}"):
             st.caption("Ferme l’éditeur après avoir enregistré tes modifications pour tester les 80 questions.")
             return
-    if info["mode"] not in ("atelier", "classic", "qcm80"):
+    if info["mode"] == "native" and not active and st.session_state.get(f"edit_quiz_{quiz_id}"):
+        st.caption("Ferme l’éditeur pour parcourir le quiz enregistré. L’aperçu de la question reste accessible.")
+        return
+    if info["mode"] not in ("atelier", "classic", "qcm80", "native"):
         return
     if info["mode"] == "atelier":
         st.caption("Atelier interactif · Correction après chaque cas")
@@ -150,6 +158,11 @@ def _trainer_preview(quiz_id, evaluator):
     st.button("Revenir à l’éditeur", key="domain_full_preview_close",
               on_click=st.session_state.update, args=({flag: None},))
     st.caption("Aperçu formateur du quiz enregistré. Aucune tentative ne sera créée.")
+    if info["mode"] == "native":
+        from utils import resume_generic
+        st.caption("Tes choix d’essai sont effacés à la fermeture de cet aperçu.")
+        resume_generic.preview_saved(info["quiz"], info.setdefault("rehearsal", {}), render_generic)
+        return True
     if info["mode"] == "atelier":
         from utils import atelier_ui
         closed = atelier_ui.render(info["quiz"], evaluator)
@@ -200,7 +213,7 @@ def _workshop_confirmation(page, index, presentation, draft, form_key, show_prev
 
 def render_editor(quiz_id, render_generic, *, evaluator=None):
     """Loaded only when a trainer opens the editor for the selected history entry."""
-    if _trainer_preview(quiz_id, evaluator):
+    if _trainer_preview(quiz_id, evaluator, render_generic):
         return
     if not st.toggle("Modifier une question", key=f"edit_quiz_{quiz_id}"):
         st.session_state.pop(_STATE, None)

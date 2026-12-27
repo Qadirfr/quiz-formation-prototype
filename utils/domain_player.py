@@ -15,6 +15,7 @@ import math
 import re
 from pathlib import Path
 
+from utils import question_ui
 from utils.cdpo_preassessment import is_prepared_pilot
 from utils.interactive_activities import can_render_matching, can_render_ordering, shuffled_indexes
 from utils.interactive_lot2 import can_render_word_bank, parse_word_bank
@@ -604,7 +605,7 @@ def render(quiz, attempt_id, *, learner_key=None, progress=None):
             from utils.resume_ui import leave
             leave()
             return None
-    payload = _component()(questions=shown, attempt_id=attempt_id, scope=scope, version=version,
+    payload = _component()(qa19=question_ui.identity(quiz), questions=shown, attempt_id=attempt_id, scope=scope, version=version,
                            title=quiz.get("quiz_title", "CDPO"), preview=False,
                            key=widget_key, default=None, **extra)
     if payload is None:
@@ -625,7 +626,7 @@ def render(quiz, attempt_id, *, learner_key=None, progress=None):
 def render_preview(draft, *, quiz, index):
     shown = public_questions([draft])
     version = question_version(shown)
-    _component()(questions=shown, preview=True, number=index + 1, title=quiz.get("quiz_title", "CDPO"),
+    _component()(qa19=question_ui.identity(quiz), questions=shown, preview=True, number=index + 1, title=quiz.get("quiz_title", "CDPO"),
                  attempt_id=0, version=version, scope="preview", key=f"domain_preview_{version}", default=None)
 
 
@@ -633,7 +634,7 @@ def render_trainer_preview(quiz):
     """Run a full rehearsal in the trainer's browser and return only its close action."""
     shown = public_questions(quiz["questions"])
     version = question_version(shown)
-    result = _component()(questions=shown, preview=True, full_preview=True, title=quiz.get("quiz_title", "CDPO"),
+    result = _component()(qa19=question_ui.identity(quiz), questions=shown, preview=True, full_preview=True, title=quiz.get("quiz_title", "CDPO"),
                           attempt_id=0, version=version, scope="trainer-full", key=f"domain_full_preview_{version}",
                           default=None)
     return result == {"close_preview": True, "version": version}

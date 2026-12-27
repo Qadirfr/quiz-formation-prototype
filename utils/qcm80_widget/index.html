@@ -5,8 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; connect-src 'none'">
-<title>Examen blanc QCM · CDPO | QA Services</title>
+<title>Examen blanc QCM | QA Services</title>
 <link rel="stylesheet" href="exam.css">
+<link rel="stylesheet" href="qa19.css">
+<script defer src="qa19.js"></script>
 <script defer src="exam.js"></script>
 </head>
 <body hidden>
@@ -25,9 +27,8 @@
 <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="M12 11v5m0-9v.3"/></symbol>
 </defs>
 </svg>
-<header id="mast">
- <div class="wrap head">
-  <div class="identity"><div class="brand">QA <span>SERVICES</span></div><i class="sep"></i><div class="crumb" id="title"></div><span id="preview" hidden>Aperçu</span></div>
+<header class="wrap" id="mast">
+ <div class="qa19-tools">
   <div class="timer" id="timer"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg><span id="timeLabel">Temps restant</span><strong id="digits" role="timer" aria-label="Temps restant">--:--:--</strong></div>
   <button id="leave" class="leave" aria-label="Quitter" title="Sauvegarder et quitter · le temps continue"><svg class="icon" aria-hidden="true"><use href="#i-exit"/></svg><span>Quitter</span></button>
  </div>
@@ -56,25 +57,26 @@
     </div>
    </aside>
   </div>
-  <article class="card paper">
-   <div class="sheet">
+  <article class="paper">
+   <div class="sheet qa19-sheet">
     <div class="qhead">
-     <div class="qmeta"><span class="qnumber">Question <span id="number">1</span><span class="of"> / 80</span></span><i></i><span class="kind">Choix unique</span></div>
+     <span class="qnumber qa19-kicker">Question <span id="number">1</span><span class="of"> / 80</span></span>
      <button class="btn flag" aria-pressed="false" id="flag" title="Ajouter ou retirer un repère sans modifier la réponse"><svg class="icon" aria-hidden="true"><use href="#i-flag"/></svg><span id="flagText">Marquer la question</span></button>
     </div>
-    <p class="case" id="context"></p>
-    <h1 id="prompt" tabindex="-1"></h1>
-    <fieldset id="options" aria-labelledby="prompt" aria-describedby="context">
-     <label class="option"><span class="letter">A</span><span class="copy"></span><input type="radio" name="choice" value="0"></label>
-     <label class="option"><span class="letter">B</span><span class="copy"></span><input type="radio" name="choice" value="1"></label>
-     <label class="option"><span class="letter">C</span><span class="copy"></span><input type="radio" name="choice" value="2"></label>
+    <p class="case qa19-context" id="context"></p>
+    <h1 class="qa19-prompt" id="prompt" tabindex="-1"></h1>
+    <div class="kind" id="kind">Choix unique</div>
+    <fieldset class="qa19-options" id="options" aria-labelledby="prompt" aria-describedby="context kind">
+     <label class="option qa19-option"><input type="radio" name="choice" value="0"><span><span class="letter">A</span>. <span class="copy"></span></span></label>
+     <label class="option qa19-option"><input type="radio" name="choice" value="1"><span><span class="letter">B</span>. <span class="copy"></span></span></label>
+     <label class="option qa19-option"><input type="radio" name="choice" value="2"><span><span class="letter">C</span>. <span class="copy"></span></span></label>
     </fieldset>
-    <nav class="movement" aria-label="Passer d’une question à l’autre">
-     <button class="btn secondary" id="prev">Précédente</button>
-     <button id="clear" class="link"><svg class="icon" aria-hidden="true"><use href="#i-clear"/></svg>Effacer mon choix</button>
-     <button class="btn primary" id="next">Suivante</button>
-    </nav>
    </div>
+   <nav class="movement qa19-controls" aria-label="Passer d’une question à l’autre">
+    <button class="btn secondary qa19-prev" id="prev">Précédente</button>
+    <button id="clear" class="link"><svg class="icon" aria-hidden="true"><use href="#i-clear"/></svg>Effacer mon choix</button>
+    <button class="btn primary qa19-next" id="next">Suivante</button>
+   </nav>
    <div class="savebar">
     <div class="receipt" id="receipt"><svg class="icon" aria-hidden="true"><use href="#i-good"/></svg><div><span id="auto" role="status">Sauvegarde automatique</span><button id="recent" aria-haspopup="dialog" hidden></button></div></div>
     <div class="saveactions">

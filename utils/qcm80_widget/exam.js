@@ -377,6 +377,14 @@ function formatted(target, value) {
 
 function question() {
   const q = state.questions[state.i];
+  // The gold bar tracks position only. The sidebar counts answers independently.
+  window.QA19.banner($("mast"), {
+    course: state.qa19?.course || "Quiz Formation",
+    title: state.qa19?.title || document.title,
+    position: state.i + 1,
+    total: state.qa19?.total || state.questions.length,
+    preview: state.preview,
+  });
   $("number").textContent = state.i + 1;
   // Separate an introductory case from the last question when unambiguous.
   const parts = q.text.trim().match(/^([\s\S]{20,}?[.!])\s+([^.!?\n]+\?)$/u);
@@ -596,15 +604,12 @@ function receive(args) {
   saveTimer = null;
   hidePanels();
   state = {
-    attempt: args.attempt, preview: args.preview, questions: args.questions, end,
+    attempt: args.attempt, preview: args.preview, questions: args.questions, qa19: args.qa19, end,
     i: args.position, answers: {...args.answers}, flags: new Set(args.flags), filter: "all",
     revision: args.revision, version: 0, savedVersion: 0, flight: null, manual: false,
     error: args.error || "", conflict: !!args.conflict,
   };
   document.title = args.title || "Examen blanc QCM";
-  $("title").textContent = document.title;
-  $("title").title = document.title;
-  $("preview").hidden = !args.preview;
   $("footnote").textContent = args.preview ? "Aperçu formateur · Aucun résultat enregistré." : "Le temps continue après une sortie.";
   document.body.hidden = false;
   updateHistory(args.checkpoints);

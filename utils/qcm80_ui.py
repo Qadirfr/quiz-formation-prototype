@@ -7,6 +7,7 @@ import time
 import streamlit as st
 import streamlit.components.v1 as components
 
+from utils import question_ui
 from utils import qcm80, quiz_progress as drafts
 
 _component = components.declare_component("qcm80", path=str(Path(__file__).with_name("qcm80_widget")))
@@ -66,7 +67,7 @@ def render(progress, owner):
     if owner is not None:
         # The site's fixed Streamlit toolbar must not obscure the countdown.
         st.html("<style>.stMain .block-container {padding-top:3.25rem !important}</style>")
-    _component(key=key, default=None, attempt=scope, preview=owner is None,
+    _component(qa19=question_ui.identity(progress["quiz"]), key=key, default=None, attempt=scope, preview=owner is None,
                title=progress["quiz"]["quiz_title"], questions=progress["_items"],
                answers=progress["entries"], flags=progress["exam"]["flags"],
                checkpoints=qcm80.points(progress),

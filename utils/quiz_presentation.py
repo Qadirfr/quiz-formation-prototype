@@ -4,6 +4,7 @@ from html import escape
 
 import streamlit as st
 
+from utils import question_ui
 from utils import cdpo_preassessment as cdpo
 from utils.question_display import highlighted_markdown
 
@@ -56,7 +57,11 @@ def render_question_preview(draft, *, quiz, render_generic, index, quiz_id=None,
     else:
         identity = f"{quiz.get('quiz_title', '')}/{index}/{draft.get('question', '')}"
         key = "editor_" + sha256(identity.encode("utf-8")).hexdigest()[:16]
-        render_generic(draft, index, preview_key=key)
+        question_ui.banner(rehearsal, index, key, preview=True)
+        with question_ui.sheet(draft, key):
+            if draft.get("type") in ("single_choice", "true_false"):
+                st.session_state.setdefault(f"test_answer_{key}_{index}", None)
+            render_generic(draft, index, preview_key=key)
     if draft.get("explanation"):
         with st.expander("Aperçu de l’explication après la remise"):
             with st.container(key="quiz_text_editor_explanation"):

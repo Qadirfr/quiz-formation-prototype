@@ -5,6 +5,7 @@ from secrets import token_hex
 import streamlit as st
 import streamlit.components.v1 as components
 
+from utils import question_ui
 from utils import cdpo_preassessment as cdpo
 from utils.quiz_progress import Conflict
 
@@ -100,7 +101,8 @@ def render(progress, learner_id):
                 runtime["finish"] = True
                 return marked
     widget = components.declare_component("cdpo_resume", path=str(cdpo.WIDGET))
-    widget(questions=cdpo.public_questions(progress["quiz"]["questions"]),
+    widget(qa19=question_ui.pilot(len(progress["quiz"]["questions"])),
+           questions=cdpo.public_questions(progress["quiz"]["questions"]),
            attempt_id=progress["attempt_id"], key=key, default=None,
            resume={**runtime, "revision": progress["revision"], "entries": progress["entries"],
                    "position": progress["position"]})

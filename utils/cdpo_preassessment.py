@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 
+from utils import question_ui
 from utils.mark_structured import matching_options
 from utils.question_display import learner_display, normalized_display
 
@@ -162,7 +163,7 @@ def render_question_preview(draft, *, quiz):
     items = from_prepared_quiz(preview)
     index = CASE_IDS.index(draft["case_id"])
     widget = components.declare_component("cdpo_question_preview", path=str(WIDGET))
-    widget(preview=True, questions=public_questions([items[index]]), number=index + 1,
+    widget(qa19=question_ui.pilot(len(items)), preview=True, questions=public_questions([items[index]]), number=index + 1,
            key=f"cdpo_preview_{draft['case_id']}", default=None)
 
 

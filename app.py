@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+from contextlib import nullcontext
 import hashlib
 import os
 import math
@@ -12,7 +13,7 @@ from typing import Any, Dict, List, Optional
 
 import matplotlib.pyplot as plt
 import streamlit as st
-from utils import written_ui, enrolment, enrol_ui, results_hub
+from utils import written_ui, enrolment, enrol_ui, results_hub, question_ui
 from utils.db_runtime import get_setting, learner_records
 from utils.results_visuals import compute_domain_summary, compute_cognitive_summary, render_result_visuals
 import hmac
@@ -1985,7 +1986,7 @@ def login_screen() -> None:
     render_v22_13_login_home_intro()
     from utils import nav_scope
     if nav_scope.enabled():
-        st.caption("Quiz Formation · V24.18 RC2")
+        st.caption("Quiz Formation · V24.19 RC1")
 
     if st.query_params.get("epreuve") == "ecrit":
         st.subheader("Examen écrit CDPO")
@@ -2133,7 +2134,7 @@ def render_question_media(raw_media: Any) -> None:
                 st.caption(f"{label} : {source}")
 
 
-def render_question_context_and_media(question: Dict[str, Any]) -> None:
+def render_question_context_and_media(question: Dict[str, Any], *, theme_scope=None) -> None:
     if not isinstance(question, dict):
         return
 
@@ -2181,21 +2182,23 @@ def render_question_context_and_media(question: Dict[str, Any]) -> None:
                         st.markdown(text)
                     render_question_media(context_media)
             else:
-                st.markdown(f"#### {title}")
-                if text:
-                    st.markdown(text)
-                render_question_media(context_media)
+                with (question_ui.section("context", theme_scope) if theme_scope else nullcontext()):
+                    st.markdown(f"#### {title}")
+                    if text:
+                        st.markdown(text)
+                    render_question_media(context_media)
 
     if question.get("type") != "image_hotspots":
         render_question_media(top_media)
     render_presentation_image(question.get("presentation_image"))
 
 
-def render_creator_question(question: Dict[str, Any], index: int) -> None:
+def render_creator_question(question: Dict[str, Any], index: int, *, group="creator") -> None:
     qtype = question.get("type", "")
     score = int(question.get("quality_score") or 0)
 
-    with st.expander(f"Question {index} — {qtype} — score {score}/100 ({quality_label(score)})", expanded=True):
+    scope = f"{group}_{index}"
+    with st.expander(f"Question {index} — {qtype} — score {score}/100 ({quality_label(score)})", expanded=True), question_ui.sheet(question, scope):
         col_meta1, col_meta2, col_meta3 = st.columns(3)
         col_meta1.markdown(f"**Niveau :** {question.get('difficulty', '')}")
         col_meta2.markdown(f"**Cognitif :** {question.get('cognitive_level', '')}")
@@ -2203,8 +2206,9 @@ def render_creator_question(question: Dict[str, Any], index: int) -> None:
 
         st.markdown(f"**Compétence évaluée :** {question.get('competency', '')}")
         st.markdown(f"**Notion évaluée :** {question.get('concept_evaluated', '')}")
-        render_question_context_and_media(question)
-        st.markdown(question.get("question", ""))
+        with question_ui.section("stem", scope):
+            render_question_context_and_media(question, theme_scope=scope)
+            st.markdown(question.get("question", ""))
 
         pairs = question.get("pairs") or []
         options = question.get("options") or []
@@ -2311,7 +2315,8 @@ def render_creator_question(question: Dict[str, Any], index: int) -> None:
             feedbacks = question.get("feedbacks") or {}
             for option_index, option in enumerate(options):
                 label = chr(65 + option_index)
-                st.write(f"{label}. {option}")
+                with question_ui.section("choice", f"{scope}_{option_index}"):
+                    st.write(f"{label}. {option}")
                 if feedbacks.get(label):
                     st.caption(f"Feedback {label} : {feedbacks[label]}")
 
@@ -2346,86 +2351,88 @@ def has_interactive_card_activity(question: Dict[str, Any]) -> bool:
 
 def render_interactive_preview(question: Dict[str, Any], preview_key: str) -> None:
     """Trainer-only passation preview without any writes to the question bank."""
-    st.caption(
-        f"Formation : {question.get('training_scope') or '-'} · "
-        f"Domaine : {question.get('domain') or '-'} · "
-        f"Sous-domaine : {question.get('subdomain') or '-'}"
-    )
-    render_question_context_and_media(question)
-    if question.get("type") == "image_hotspots":
-        st.markdown(question.get("question") or "")
-        answer = render_visual(question, f"{preview_key}_visual")
-        is_complete = visual_complete(question, answer)
-    elif question.get("type") == "branching_scenario":
-        st.markdown(question.get("question") or "")
-        answer = render_scenario(question, f"{preview_key}_scenario")
-        is_complete = is_scenario_complete(question, answer)
-    elif is_priority_ranking_question(question):
-        st.markdown(structured_activity_prompt_text(question))
-        answer = render_priority_cards(
-            question, extract_activity_items(question), f"{preview_key}_priority"
+    with question_ui.sheet(question, preview_key):
+        st.html('<div class="qa19-kicker">Aperçu formateur</div>')
+        st.caption(
+            f"Formation : {question.get('training_scope') or '-'} · "
+            f"Domaine : {question.get('domain') or '-'} · "
+            f"Sous-domaine : {question.get('subdomain') or '-'}"
         )
-        is_complete = is_complete_decision(question, answer)
-    elif is_point_allocation_question(question):
-        st.markdown(structured_activity_prompt_text(question))
-        answer = render_point_budget(
-            question, extract_activity_items(question), f"{preview_key}_budget"
-        )
-        is_complete = is_complete_decision(question, answer)
-    elif is_fill_blank_question(question) and can_render_word_bank(
-        question, fill_blank_count(question)
-    ):
-        st.markdown(fill_blank_prompt_text(question))
-        answer = render_word_bank_tokens(
-            parse_word_bank(question.get("word_bank")),
-            fill_blank_count(question),
-            f"{preview_key}_words",
-        )
-        is_complete = is_complete_decision(question, answer)
-    elif is_ordering_question(question):
-        st.markdown(ordering_prompt_text(question))
-        items = extract_ordering_items(question)
-        answer = render_ordering_cards(items, f"{preview_key}_cards")
-        is_complete = len(answer) == len(items)
-    elif question.get("type") == "matching":
-        st.markdown(question.get("question") or "")
-        pairs = question.get("pairs") or []
-        answer = render_matching_cards(pairs, f"{preview_key}_cards")
-        is_complete = len(answer) == len(pairs)
-    else:
-        st.info("Cette question n'a pas encore de prévisualisation interactive.")
-        return
-
-    st.caption("Aucune réponse de cet aperçu n'est enregistrée dans la base.")
-    if st.button(
-        "Voir la correction de cet essai",
-        key=f"{preview_key}_validate",
-        disabled=not is_complete,
-        type="primary",
-    ):
-        st.session_state[f"{preview_key}_result"] = {
-            "answer": answer,
-            "evaluation": evaluate_answer(question, answer),
-        }
-
-    prior = st.session_state.get(f"{preview_key}_result")
-    if prior and prior.get("answer") == answer:
-        result = prior["evaluation"]
-        score = round(float(result.get("score") or 0) * 100)
-        if result.get("is_correct") is True:
-            st.success(f"Réponse correcte · {score} %")
-        elif result.get("is_correct") is False:
-            st.warning(f"Résultat de l'essai : {score} % des éléments corrects")
-        else:
-            st.info("Arbitrage enregistré pour cet essai : correction pédagogique différée.")
-        if result.get("selected_feedback"):
-            st.write(result["selected_feedback"])
-        if result.get("correct_feedback"):
-            st.info(result["correct_feedback"])
+        render_question_context_and_media(question, theme_scope=preview_key)
         if question.get("type") == "image_hotspots":
-            render_visual_correction(question, answer)
-        if question.get("remediation"):
-            st.caption(f"Piste de révision : {question['remediation']}")
+            st.markdown(question.get("question") or "")
+            answer = render_visual(question, f"{preview_key}_visual")
+            is_complete = visual_complete(question, answer)
+        elif question.get("type") == "branching_scenario":
+            st.markdown(question.get("question") or "")
+            answer = render_scenario(question, f"{preview_key}_scenario")
+            is_complete = is_scenario_complete(question, answer)
+        elif is_priority_ranking_question(question):
+            st.markdown(structured_activity_prompt_text(question))
+            answer = render_priority_cards(
+                question, extract_activity_items(question), f"{preview_key}_priority"
+            )
+            is_complete = is_complete_decision(question, answer)
+        elif is_point_allocation_question(question):
+            st.markdown(structured_activity_prompt_text(question))
+            answer = render_point_budget(
+                question, extract_activity_items(question), f"{preview_key}_budget"
+            )
+            is_complete = is_complete_decision(question, answer)
+        elif is_fill_blank_question(question) and can_render_word_bank(
+            question, fill_blank_count(question)
+        ):
+            st.markdown(fill_blank_prompt_text(question))
+            answer = render_word_bank_tokens(
+                parse_word_bank(question.get("word_bank")),
+                fill_blank_count(question),
+                f"{preview_key}_words",
+            )
+            is_complete = is_complete_decision(question, answer)
+        elif is_ordering_question(question):
+            st.markdown(ordering_prompt_text(question))
+            items = extract_ordering_items(question)
+            answer = render_ordering_cards(items, f"{preview_key}_cards")
+            is_complete = len(answer) == len(items)
+        elif question.get("type") == "matching":
+            st.markdown(question.get("question") or "")
+            pairs = question.get("pairs") or []
+            answer = render_matching_cards(pairs, f"{preview_key}_cards")
+            is_complete = len(answer) == len(pairs)
+        else:
+            st.info("Cette question n'a pas encore de prévisualisation interactive.")
+            return
+
+        st.caption("Aucune réponse de cet aperçu n'est enregistrée dans la base.")
+        if st.button(
+            "Voir la correction de cet essai",
+            key=f"{preview_key}_validate",
+            disabled=not is_complete,
+            type="primary",
+        ):
+            st.session_state[f"{preview_key}_result"] = {
+                "answer": answer,
+                "evaluation": evaluate_answer(question, answer),
+            }
+
+        prior = st.session_state.get(f"{preview_key}_result")
+        if prior and prior.get("answer") == answer:
+            result = prior["evaluation"]
+            score = round(float(result.get("score") or 0) * 100)
+            if result.get("is_correct") is True:
+                st.success(f"Réponse correcte · {score} %")
+            elif result.get("is_correct") is False:
+                st.warning(f"Résultat de l'essai : {score} % des éléments corrects")
+            else:
+                st.info("Arbitrage enregistré pour cet essai : correction pédagogique différée.")
+            if result.get("selected_feedback"):
+                st.write(result["selected_feedback"])
+            if result.get("correct_feedback"):
+                st.info(result["correct_feedback"])
+            if question.get("type") == "image_hotspots":
+                render_visual_correction(question, answer)
+            if question.get("remediation"):
+                st.caption(f"Piste de révision : {question['remediation']}")
 
 
 def render_test_question(
@@ -2436,7 +2443,7 @@ def render_test_question(
     st.markdown(f"### Question {index}")
     widget_index = f"{preview_key}_{index}" if preview_key else index
     with st.container(key=f"quiz_text_{attempt_id or 'preview'}_{widget_index}"):
-        render_question_context_and_media(question)
+        render_question_context_and_media(question, theme_scope=f"test_{attempt_id}_{widget_index}")
         if is_point_allocation_question(question) or is_priority_ranking_question(question):
             st.markdown(structured_activity_prompt_text(question))
         elif is_fill_blank_question(question):
@@ -2705,17 +2712,19 @@ def render_session_question(
 ) -> Any:
     qtype = question.get("type", "")
     st.markdown(f"### Question {index}")
-    render_question_context_and_media(question)
-    if is_point_allocation_question(question) or is_priority_ranking_question(question):
-        st.markdown(structured_activity_prompt_text(question))
-    elif is_fill_blank_question(question):
-        st.markdown(fill_blank_prompt_text(question))
-    elif is_self_assessment_question(question):
-        st.markdown(self_assessment_prompt_text(question))
-    elif is_ordering_question(question):
-        st.markdown(ordering_prompt_text(question))
-    else:
-        st.markdown(question.get("question", ""))
+    scope = f"session_{session_id}_{index}"
+    with question_ui.section("stem", scope):
+        render_question_context_and_media(question, theme_scope=scope)
+        if is_point_allocation_question(question) or is_priority_ranking_question(question):
+            st.markdown(structured_activity_prompt_text(question))
+        elif is_fill_blank_question(question):
+            st.markdown(fill_blank_prompt_text(question))
+        elif is_self_assessment_question(question):
+            st.markdown(self_assessment_prompt_text(question))
+        elif is_ordering_question(question):
+            st.markdown(ordering_prompt_text(question))
+        else:
+            st.markdown(question.get("question", ""))
 
     options = question.get("options") or []
     pairs = question.get("pairs") or []
@@ -3253,6 +3262,7 @@ def trainer_app() -> None:
             placeholder="Exemple : vérifier que l'apprenant sait appliquer une notion à une situation concrète.",
         )
 
+    question_ui.styles()
     tab_input, tab_manual, tab_analysis, tab_quiz, tab_results, tab_history, tab_export, tab_bank, tab_sessions, tab_settings = st.tabs([
         "1. Source",
         "2. Création manuelle",
@@ -4385,7 +4395,7 @@ Pour une image, renseigne `media_url`, puis éventuellement `media_caption` et `
         if manual_preview:
             st.markdown("---")
             st.markdown("### Aperçu avant ajout")
-            render_creator_question(manual_preview, 1)
+            render_creator_question(manual_preview, 1, group="manual_creator")
             if has_interactive_card_activity(manual_preview):
                 with st.expander("Tester cette question comme un apprenti", expanded=False):
                     manual_hash = hashlib.sha256(
@@ -6664,7 +6674,8 @@ def render_cdpo_pilot(learner):
     else:
         items = pinned[1]
     widget = components.declare_component("cdpo_pilot", path=str(cdpo.WIDGET))
-    submission = widget(attempt_id=attempt_id, questions=cdpo.public_questions(items),
+    submission = widget(qa19=question_ui.pilot(len(items)), attempt_id=attempt_id,
+                        questions=cdpo.public_questions(items),
                         key=f"cdpo_pilot_{attempt_id}", default=None)
     if submission is not None:
         try:
@@ -6978,8 +6989,10 @@ def learner_app(account=None) -> None:
                         )
 
                         st.markdown("---")
-                        st.markdown(f"## Session : {session['title']}")
-                        st.caption(f"Question {current_question_number} / {len(questions)}")
+                        live_scope = f"session_{session['id']}_{current_question_number}"
+                        question_ui.banner({"quiz_title": session["title"], "questions": questions,
+                                            "training_scope": session.get("training_scope")},
+                                           current_question_number, live_scope)
 
                         if existing_answer:
                             st.success(
@@ -6998,12 +7011,13 @@ def learner_app(account=None) -> None:
                                     f"session_question_form_{session['id']}_{current_question_number}"
                                 )
                             ):
-                                user_answer = render_session_question(
-                                    current_question,
-                                    current_question_number,
-                                    session["id"],
-                                    active_participant_id,
-                                )
+                                with question_ui.sheet(current_question, live_scope):
+                                    user_answer = render_session_question(
+                                        current_question,
+                                        current_question_number,
+                                        session["id"],
+                                        active_participant_id,
+                                    )
                                 if interactive_session:
                                     can_submit_session = is_complete_decision(
                                         current_question, user_answer
@@ -7299,6 +7313,7 @@ def learner_app(account=None) -> None:
 
         if active_quiz and attempt_id and account and st.session_state.get("attempt_activity") in account["activities"]:
             st.markdown("---")
+            question_ui.styles()
             st.markdown(f"## Quiz en cours : {active_quiz.get('quiz_title', 'Quiz')}")
             questions = active_quiz.get("questions", [])
 
@@ -7308,8 +7323,8 @@ def learner_app(account=None) -> None:
             with (st.container() if interactive_quiz else st.form("take_quiz_form")):
                 answers = {}
                 for i, question in enumerate(questions, start=1):
-                    answers[i] = render_test_question(question, i, attempt_id=attempt_id)
-                    st.markdown("---")
+                    with question_ui.sheet(question, f"full_{attempt_id}_{i}"):
+                        answers[i] = render_test_question(question, i, attempt_id=attempt_id)
 
                 if interactive_quiz:
                     pending_decisions = [

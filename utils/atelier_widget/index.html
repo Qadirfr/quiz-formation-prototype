@@ -3,20 +3,25 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>CDPO · Atelier interactif</title>
+  <title>Quiz Formation · Atelier interactif</title>
   <link rel="stylesheet" href="atelier.css">
+  <link rel="stylesheet" href="qa19.css">
+  <script defer src="qa19.js"></script>
   <script defer src="atelier.js"></script>
 </head>
 <body>
-  <header><div>
-    <b>QA <em>SERVICES</em></b>
-    <span id="workshop-title">CDPO</span>
-    <button id="formats">Formats</button>
-    <button id="nav" aria-controls="side" aria-expanded="false">Parcours</button>
-    <button id="summary">Bilan</button>
-  </div></header>
+  <header id="banner">
+    <div class="qa19-tools"><select id="jump" aria-label="Question à afficher"></select></div>
+  </header>
   <main>
-    <aside id="side"></aside>
+    <div id="outline">
+      <nav aria-label="Navigation dans l’atelier">
+        <button id="formats">Formats</button>
+        <button id="nav" aria-controls="side" aria-expanded="false">Parcours</button>
+        <button id="summary">Bilan</button>
+      </nav>
+      <aside id="side"></aside>
+    </div>
     <div id="panel">
       <article id="paper"></article>
       <footer id="footer"></footer>

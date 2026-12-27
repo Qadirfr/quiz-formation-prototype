@@ -98,6 +98,11 @@ def _normalize(value):
 
 def _matches(item, query):
     words = _normalize(query)
+    question = re.fullmatch(r"q ?0*(\d+)", words)
+    if question:
+        # Le numéro d'un exercice est indépendant du numéro d'article du RGPD.
+        exercises = _normalize(" ".join(item.get("exercises", [])))
+        return "q" + question[1] in exercises.split()
     article = re.match(r"^(?:(?:articles?|art) )?(\d+)(?: |$)", words)
     if article:
         if article[1] not in item.get("articles", []):
@@ -110,14 +115,51 @@ def _matches(item, query):
     return all(word in corpus for word in words.split())
 
 
+def _iso_matches(item, query):
+    words = _normalize(query)
+    q = re.fullmatch(r"(?:q|quiz) ?0*(\d+)", words)
+    if q:
+        reference = _normalize(" ".join([item.get("keywords", ""), *item.get("exercises", [])]))
+        return q[1] in re.findall(r"\b(?:q|quiz) ?0*(\d+)\b", reference)
+    content = " ".join([*(item.get(k, "") for k in _TEXT),
+                        *item.get("exercises", []), *item.get("articles", [])])
+    # Les numéros 5.18 et A.5.18 désignent le même thème. Une clause 5.1
+    # ne doit pas être trouvée par correspondance partielle dans 5.18.
+    clause = re.compile(r"(?<!\w)(?:A\.\s*)?(\d+(?:\.\d+)+)(?!\d|\.\d)", re.I)
+    numbers = set(clause.findall(query))
+    if numbers:
+        if not numbers <= set(clause.findall(content)):
+            return False
+        words = _normalize(re.sub(r"\b(?:clauses?|mesures?)\b", " ", clause.sub(" ",query),flags=re.I))
+    normalized = _normalize(content)
+    return all(w in normalized for w in words.split())
+
+
 def render(scope):
     """Dans le menu d'entraînement autorisé, hors formulaire et hors lecteur."""
     if not _training(st.session_state) or not isinstance(scope, str):
         return
     scope = scope.strip().upper()
     try:
-        topics, html = _load(scope)
-    except (OSError, ValueError, RecursionError):
+        from utils import db_runtime, index_store, nav_scope
+        # Older standalone SQLite courses can still have local study aids without
+        # a managed index. Never fall back for an enrolled course or PostgreSQL.
+        standalone = (db_runtime.get_database_mode() == "sqlite" and not nav_scope.enabled()
+                      and get_setting("QA_INDEX_V2416") is None and scope not in index_store.scopes())
+        if not standalone and (get_setting("QA_INDEX_V2416", "1") or "").strip() == "1":
+            from utils import enrolment, index_html, index_learner
+            login = st.session_state.learner.get("email")
+            if not login:
+                return
+            account = enrolment.account(login, revision=st.session_state.enrol_revision)
+            record = index_store.for_learner(scope, account, practice=True)
+            topics = record["topics"]
+            html = index_html.build(scope, topics, record["version"], index_learner.notes_for(scope)) if topics else None
+        else:
+            topics, html = _load(scope)
+    except PermissionError:
+        return
+    except (OSError, ValueError, RuntimeError, RecursionError):
         st.caption("Les repères de cette formation sont temporairement indisponibles.")
         return
     if not topics:
@@ -126,10 +168,12 @@ def render(scope):
     with st.expander("Mes repères"):
         selected = st.selectbox("Domaine du guide", ["Tous les domaines"] +
                                 list(dict.fromkeys(t["domain"] for t in topics)), key=key+"domain")
-        query = st.text_input("Rechercher un thème, un article, un guide, un modèle ou un exercice",
+        iso = scope == "ISO27001_LA"
+        query = st.text_input("Rechercher un thème, une clause ou un exercice" if iso else
+                              "Rechercher un thème, un article, un guide, un modèle ou un exercice",
                               key=key+"search", max_chars=120)
         found = [t for t in topics if (selected == "Tous les domaines" or selected == t["domain"])
-                 and _matches(t, query)]
+                 and (_iso_matches(t, query) if iso else _matches(t, query))]
         if not found:
             st.info("Aucun thème trouvé. Essaie un autre terme ou élargis le domaine.")
         else:
@@ -142,7 +186,7 @@ def render(scope):
             if topic.get("links"):
                 with st.container(horizontal=True):
                     for link in topic["links"]:
-                        st.link_button(link["title"], link["url"])
+                        st.link_button(re.escape(link["title"]).replace(r"\ ", " "), link["url"])
             for name, label in (("guide", "Guide QA"), ("toolkit", "Modèle du Toolkit"),
                                 ("tip", "Mise en pratique")):
                 if topic.get(name):

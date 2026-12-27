@@ -1,4 +1,4 @@
-"""Timed CDPO mock exams. Only new, structurally valid saved exams opt in.
+"""Timed CDPO and ISO 27001 Lead Auditor mock exams. Only new, structurally valid saved exams opt in.
 
 No SQL migration. One reserved object in the private draft stores the immutable
 clock and the mutable flags. The UI can request neither a new start nor a new
@@ -25,7 +25,7 @@ _REPORT_FIELDS = (
 
 
 def enabled():
-    return (db_runtime.get_setting("QCM80_ENABLED", "0") or "").strip().lower() in {"1", "yes", "on", "true"}
+    return (db_runtime.get_setting("QCM80_ENABLED", "1" if db_runtime.get_database_mode() == "postgres" else "0") or "").strip().lower() in {"1", "yes", "on", "true"}
 
 
 def minutes():
@@ -44,6 +44,9 @@ def candidate(quiz):
     title = str(quiz.get("quiz_title") or quiz.get("title") or "")
     description = str(quiz.get("question_set_type") or "") + " " + title
     scope = str(quiz.get("training_scope") or quiz.get("module") or "").strip().upper()
+    if scope == "ISO27001_LA":
+        # Explicit marker only. Ordinary workshops keep their original reader.
+        return quiz.get("iso_mock_v") == 1 and quiz.get("exam_form") in ("A", "B")
     return bool((scope == "CDPO" or (not scope and re.search(r"\bCDPO\b", title, re.I)))
                 and re.search(r"\b(?:examen|exam|mock[_ -]?exam)\b", description, re.I)
                 and not re.search(r"pr[ée][ -]?assessment|atelier", description, re.I)
@@ -63,6 +66,13 @@ def compatible(quiz):
     # Each exam uses one consistent number of choices. A legacy abstention
     # can occupy any stored position and is never a visible alternative.
     counts = {len(domain_player.visible_choice_positions(q)) for q in quiz["questions"]}
+    if quiz.get("training_scope") == "ISO27001_LA":
+        form = quiz["exam_form"]
+        return (counts == {3} and quiz.get("question_set_type") == "Examen blanc"
+                and all(q.get("training_scope") == "ISO27001_LA" and q.get("iso_mock_v") == 1
+                        and q.get("exam_form") == form and len(q["options"]) == 3
+                        and q.get("case_id") == f"ISO27001-LA-EB{form}-{i:02}"
+                        for i,q in enumerate(quiz["questions"], 1)))
     return counts in ({3}, {4})
 
 

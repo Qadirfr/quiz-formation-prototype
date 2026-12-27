@@ -139,7 +139,13 @@ def trainer_overview():
     if not st.toggle("Voir les entraînements en cours", key="show_quiz_progress"):
         return
     try:
+        from utils import nav_scope
+        scope = nav_scope.active()
         rows = db.list_open_for_trainer()
+        if scope:
+            groups, modules = set(nav_scope.selection()), nav_scope.catalogue()
+            rows = [row for row in rows if row["group_name"] in groups
+                    and nav_scope.classify([row["activity"]], modules) == scope]
     except Exception:
         st.warning("Le suivi des entraînements est temporairement indisponible.")
         return

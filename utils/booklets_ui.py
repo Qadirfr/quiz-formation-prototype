@@ -239,7 +239,8 @@ def _panel():
 def trainer():
     _guard()
     dash._dashboard_shell()
-    st.header("Livrets CDPO")
+    from utils import nav_scope
+    st.header("Livrets pédagogiques" if nav_scope.active() else "Livrets CDPO")
     mode = st.radio("Format du livret", ["Parcours personnalisé", "Une série QCM · 80 questions"],
                     horizontal=True, key="cdpo_booklet_format")
     try:

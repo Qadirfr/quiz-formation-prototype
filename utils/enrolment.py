@@ -119,6 +119,9 @@ def account(login, *, code=None, revision=None, day=None):
     now = (day or today()).isoformat()
     from utils import written_exam
     assigned = set(json.loads(data["activities"]))
+    # An index is a reference resource, never an exam or an extra quiz entitlement.
+    data["index_scopes"] = sorted(k[6:] for k in assigned if k.startswith("index:")) if data["starts"] <= now <= data["results_until"] else []
+    assigned = {k for k in assigned if not k.startswith("index:")}
     activities = assigned if data["starts"] <= now <= data["exams_until"] else set()
     special = {key for key in assigned if key.startswith("written:cdpo-red-")}
     unavailable = {

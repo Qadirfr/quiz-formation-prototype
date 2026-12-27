@@ -22,7 +22,7 @@ class Conflict(ValueError):
 
 
 def enabled():
-    return (db.get_setting("QUIZ_RESUME_ENABLED", "0") or "").strip().lower() in {"1", "true", "yes", "on"}
+    return (db.get_setting("QUIZ_RESUME_ENABLED", "1" if db.get_database_mode() == "postgres" else "0") or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _encode(obj):

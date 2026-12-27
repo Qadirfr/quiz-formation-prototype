@@ -6,7 +6,9 @@ a partial ranking, for example, loses empty slots in the grading format.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 import json
+from pathlib import Path
 from secrets import token_hex
 
 import streamlit as st
@@ -91,12 +93,38 @@ def render(progress, learner_id, render_question, interactive, complete):
     scope = progress.setdefault("_generic_scope", "resume_" + token_hex(12))
     names = _widget_names(progress["attempt_id"], f"{scope}_{number}")
 
-    st.subheader(progress["quiz"]["quiz_title"])
-    target = st.selectbox("Question à afficher", range(total), index=position,
-                          format_func=lambda i: f"Question {i + 1} sur {total}",
-                          key=f"{scope}_nav_{position}")
-    _restore(names, old["fields"] if old else {}, question)
-    answer = render_question(question, number, attempt_id=progress["attempt_id"], preview_key=scope)
+    # Ce positionnement comporte un choix explicite d’abstention pour chaque QCM.
+    # Les contrôles supplémentaires sont réservés au seul jeu ISO de 28 questions.
+    iso_pre = (progress["quiz"].get("training_scope") == "ISO27001_LA" and total == 28 and
+               all(str(q.get("case_id", "")).startswith("ISO27001-LA-PRE-") for q in questions))
+
+    def section(name):
+        return st.container(key="iso28_" + name) if iso_pre else nullcontext()
+
+    def jump():
+        return st.selectbox("Question à afficher", range(total), index=position,
+                            format_func=lambda i: f"Question {i + 1} sur {total}",
+                            key=f"{scope}_nav_{position}",
+                            label_visibility="collapsed" if iso_pre else "visible")
+
+    if iso_pre:
+        # Keep the native interaction and saved values for all six question formats.
+        # The banner reports position, not a score or an estimate of correctness.
+        st.html("<style>" + Path(__file__).with_name("iso28.css").read_text(encoding="utf-8") + "</style>")
+        with section("banner"):
+            title, picker = st.columns([3, 1.15], vertical_alignment="center")
+            with title:
+                st.html('<div class="iso28_course">ISO/IEC 27001 Lead Auditor</div>'
+                        '<h2>Pré-assessment</h2>')
+            with picker:
+                target = jump()
+            st.html(f'<progress value="{number}" max="{total}" aria-label="Position dans le questionnaire"></progress>')
+    else:
+        st.subheader(progress["quiz"]["quiz_title"])
+        target = jump()
+    with section("sheet"):
+        _restore(names, old["fields"] if old else {}, question)
+        answer = render_question(question, number, attempt_id=progress["attempt_id"], preview_key=scope)
     fields = _capture(names)
     # A missing image, for example, makes the renderer return an empty answer.
     # An unmodified widget must never silently erase a saved response.
@@ -107,11 +135,12 @@ def render(progress, learner_id, render_question, interactive, complete):
     else:
         entry = None
 
-    previous, following = st.columns(2)
-    if previous.button("Précédente", key=f"{scope}_prev_{position}", disabled=not position):
-        target = position - 1
-    if following.button("Suivante", key=f"{scope}_next_{position}", disabled=number == total):
-        target = position + 1
+    with section("controls"):
+        previous, following = st.columns(2)
+        if previous.button("Précédente", key=f"{scope}_prev_{position}", disabled=not position):
+            target = position - 1
+        if following.button("Suivante", key=f"{scope}_next_{position}", disabled=number == total):
+            target = position + 1
 
     changes = {str(position): entry} if old != entry else {}
     if changes or target != position:
@@ -136,22 +165,39 @@ def render(progress, learner_id, render_question, interactive, complete):
     if any((key in _TEXT and key != "test_answer") or key.endswith("_justification")
            or key.startswith("fill_blank:") for key in fields):
         status += " · Pour enregistrer un texte, clique en dehors du champ."
-    st.caption(status)
-    if st.button("Quitter et reprendre plus tard", key=scope + "_leave"):
-        leave()
-        return None
+    with section("saved"):
+        st.caption(status)
+        if st.button("Quitter et reprendre plus tard", key=scope + "_leave"):
+            leave()
+            return None
 
     if number != total:
         return None
     answers = {i + 1: saved.get(str(i), {}).get("answer", "") for i in range(total)}
+
+    def ready(item, value):
+        if iso_pre and item.get("type") == "matching":
+            pairs = item["pairs"]
+            return (isinstance(value, dict) and set(value) == {p["left"] for p in pairs}
+                    and set(value.values()) == {p["right"] for p in pairs})
+        if iso_pre and item.get("type") == "ordering":
+            return isinstance(value, list) and sorted(value) == sorted(i["label"] for i in item["items"])
+        return complete(item, value)
+
     pending = [str(n) for n, item in enumerate(questions, 1)
-               if interactive(item) and not complete(item, answers[n])]
-    if pending:
-        st.warning("Termine les exercices interactifs avant de valider : " + ", ".join(pending))
-    elif len(saved) != total:
-        st.warning("Questions sans réponse : " + ", ".join(
-            str(i + 1) for i in range(total) if str(i) not in saved))
-    if st.button("Valider mes réponses", type="primary", key=scope + "_submit",
-                 disabled=bool(pending)) and not pending:
-        return answers
-    return None
+               if interactive(item) and not ready(item, answers[n])]
+    missing_iso = [str(n) for n, item in enumerate(questions, 1)
+                   if iso_pre and item.get("type") == "single_choice" and not answers[n]]
+    with section("submit"):
+        if missing_iso:
+            st.warning("QCM sans réponse · " + ", ".join(missing_iso) +
+                       ". Tu peux choisir « Je ne sais pas encore ».")
+        if pending:
+            st.warning("Termine les exercices interactifs avant de valider : " + ", ".join(pending))
+        elif not iso_pre and len(saved) != total:
+            st.warning("Questions sans réponse : " + ", ".join(
+                str(i + 1) for i in range(total) if str(i) not in saved))
+        if st.button("Valider mes réponses", type="primary", key=scope + "_submit",
+                     disabled=bool(pending or missing_iso)) and not (pending or missing_iso):
+            return answers
+        return None

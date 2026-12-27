@@ -1,4 +1,4 @@
-"""Read-only correction for submitted CDPO exams. Never recompute a mark."""
+"""Read-only correction for submitted exams. Never recompute a mark."""
 import json
 import re
 import unicodedata
@@ -22,6 +22,14 @@ def _identity(text):
     return " ".join(unicodedata.normalize("NFC", text).casefold().replace("’", "'").split()).rstrip(".")
 
 
+def _iso_day(q):
+    return q.get("training_scope") == "ISO27001_LA" and q.get("iso_daily_v") == 1
+
+
+def _iso_audit(q):
+    return _iso_day(q) or (q.get("training_scope") == "ISO27001_LA" and q.get("iso_mock_v") == 1)
+
+
 def sections(question, record):
     """Use only the saved question and answers, preserving unknown formats."""
     q = question
@@ -37,7 +45,7 @@ def sections(question, record):
             or any(not _text(v) for v in opts) or not all(_text(notes.get(x)) for x in keys)):
         return None
     blank = not answer or (answer.rstrip(".") == "Je ne sais pas encore"
-                           and _text(record.get("selected_feedback")).rstrip(".") == "Sans réponse")
+                           and (_iso_day(q) or _text(record.get("selected_feedback")).rstrip(".") == "Sans réponse"))
     if not blank and answer not in list(keys):
         return None
     if record.get("is_correct") not in (True, False) or bool(record["is_correct"]) != (answer == k):
@@ -81,13 +89,17 @@ def sections(question, record):
                 expected=k+" · "+opts[keys.index(k)])
 
 
+def _cue(q):
+    return "Question de débrief" if _iso_audit(q) and not _iso_day(q) else ("Réflexe d’audit" if _iso_day(q) else "Réflexe DPO")
+
+
 def booklet_explanation(question, record):
     data = sections(question, record)
     if not data:
         return ""
     return "\n".join(t for t in (data["reason"], data["rule"],
                                  "Votre choix · "+data["error"] if data["error"] else "",
-                                 "Réflexe DPO · "+data["action"] if data["action"] else "") if t)
+                                 (_cue(question)+" · ")+data["action"] if data["action"] else "") if t)
 
 
 def render(question, record):
@@ -100,7 +112,7 @@ def render(question, record):
         st.success("Bonne réponse · "+data["expected"])
     else:
         if data["blank"]:
-            st.caption("Sans réponse")
+            st.caption("Votre choix · Je ne sais pas encore" if _iso_day(question) and _read(record.get("user_answer_json")) else "Sans réponse")
         else:
             st.error("Votre choix · "+data["chosen"]+("\n\n"+data["error"] if data["error"] else ""))
         st.info("Réponse attendue · "+data["expected"])
@@ -110,7 +122,7 @@ def render(question, record):
     if data["reference"]:
         st.caption("Référence · "+data["reference"])
     if data["action"]:
-        st.write("**Réflexe DPO** · "+data["action"])
+        st.write(("**"+_cue(question)+"** · ")+data["action"])
     if data["others"]:
         with st.expander("Pourquoi écarter les autres choix ?", expanded=False):
             for line in data["others"]:

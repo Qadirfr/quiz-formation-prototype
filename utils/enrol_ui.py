@@ -11,6 +11,10 @@ from utils.db_runtime import get_setting
 
 def activity_labels():
     labels = {"pre": "Pré-assessment CDPO interactif", "bank": "Entraînement libre dans la banque"}
+    if (get_setting("QA_INDEX_V2416", "1") or "").strip() == "1":
+        from utils import index_store
+        for scope in index_store.scopes():
+            labels["index:" + scope] = "Index pédagogique · " + scope
     for kind, prefix, rows in (
         ("quiz", "Quiz", list_saved_quizzes()),
         ("session", "Session dirigée", list_training_sessions()),
@@ -19,7 +23,8 @@ def activity_labels():
             labels[f"{kind}:{row['id']}"] = f"{prefix} · {row['title']} (n° {row['id']})"
     for slug, title in trainer_labels(written_exam.catalog()).items():
         labels["written:" + slug] = "Écrit · " + title
-    return labels
+    from utils import nav_scope
+    return nav_scope.scope_labels(labels)
 
 
 def _settings(group):
@@ -66,7 +71,13 @@ def trainer():
     st.header("Mes stagiaires")
     if notice := st.session_state.pop("roster_notice", None):
         st.success(notice)
+    from utils import nav_scope
     groups = {g["name"]: g for g in db.cohorts()}
+    if nav_scope.active():
+        team=set(nav_scope.selection())
+        groups={n:g for n,g in groups.items() if n in team}
+        if not groups:
+            st.caption("Choisis des activités de la formation active pour y rattacher la nouvelle promotion.")
     if (get_setting("QA_COHORT_V244", "1") or "").strip() == "1":
         from utils import cohort_tools
 

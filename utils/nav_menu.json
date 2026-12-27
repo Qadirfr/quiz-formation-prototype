@@ -1,0 +1,112 @@
+{
+  "trainer": [
+    [
+      "Pilotage",
+      [
+        "home",
+        "Accueil",
+        "home"
+      ],
+      [
+        "dash",
+        "Tableau de bord",
+        "dash"
+      ],
+      [
+        "people",
+        "Mes stagiaires",
+        "people"
+      ],
+      [
+        "plan",
+        "Planification",
+        "cal"
+      ]
+    ],
+    [
+      "Pédagogie",
+      [
+        "activities",
+        "Activités et quiz",
+        "learn"
+      ],
+      [
+        "bank",
+        "Banque de questions",
+        "layers"
+      ],
+      [
+        "index",
+        "Index pédagogique",
+        "book"
+      ]
+    ],
+    [
+      "Évaluation et suivi",
+      [
+        "results",
+        "Résultats",
+        "result"
+      ],
+      [
+        "copies",
+        "Copies à corriger",
+        "edit"
+      ],
+      [
+        "books",
+        "Livrets pédagogiques",
+        "booklet"
+      ],
+      [
+        "review",
+        "Bilan pédagogique",
+        "clipboard"
+      ]
+    ]
+  ],
+  "learner": [
+    [
+      "Mon espace",
+      [
+        "path",
+        "Mon parcours",
+        "home"
+      ],
+      [
+        "activities",
+        "Mes activités",
+        "learn"
+      ],
+      [
+        "results",
+        "Mes résultats",
+        "result"
+      ],
+      [
+        "dash",
+        "Ma progression",
+        "trend"
+      ]
+    ],
+    [
+      "Mes ressources",
+      [
+        "index",
+        "Mon index pédagogique",
+        "book"
+      ],
+      [
+        "books",
+        "Mes livrets",
+        "booklet"
+      ],
+      [
+        "review",
+        "Mes conseils",
+        "mail"
+      ]
+    ]
+  ],
+  "brand": "QA Services"
+}

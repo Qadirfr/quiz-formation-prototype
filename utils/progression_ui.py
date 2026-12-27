@@ -87,12 +87,13 @@ def _default_exclusions(members):
 
 
 def _roster():
-    groups = [row["name"] for row in enrolment.cohorts()]
+    from utils import nav_scope
+    groups = nav_scope.selected_groups() if nav_scope.active() else [row["name"] for row in enrolment.cohorts()]
     if not groups:
         st.info("Aucune promotion enregistrée. Crée une promotion dans « Mes stagiaires ».")
         return None
     with st.sidebar:
-        group = st.selectbox("Promotion", groups, key="progress_v241_cohort")
+        group = groups[0] if nav_scope.active() and len(groups)==1 else st.selectbox("Promotion", groups, key="progress_v241_cohort")
         members = enrolment.accounts(group)
         if not members:
             st.info("Aucun compte dans cette promotion.")
@@ -129,10 +130,12 @@ def _roster():
     return group, selected
 
 
-def _unlocks(cohort):
+def _unlocks(cohort, *, access=None):
     codes = _staff_codes()
     # Same server-side grant across results, correction, dashboard and booklets.
-    if cohort is None:
+    if cohort is None and access is not None:
+        read_access = access
+    elif cohort is None:
         from utils.written_history import trainer_choices as read_access
     else:
         def read_access(values):

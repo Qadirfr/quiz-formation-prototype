@@ -1,12 +1,26 @@
 """Formation navigation. Scope is derived from authorised activities, never from a label."""
 from __future__ import annotations
 import json
+import os
 import streamlit as st
 from utils import db_runtime as db, enrolment
 
 CDPO = "CDPO"
 ISO = "ISO27001_LA"
 NAMES = {CDPO: "CDPO", ISO: "ISO 27001 Lead Auditor"}
+
+def version_label(code=None):
+    """Keep the CDPO label independent of the ISO server and local builds."""
+    if code not in (None, ISO):
+        return "V24.19 RC1"
+    mode = db.get_database_mode()
+    if mode == "postgres":
+        return "V24.19 RC3"
+    local = os.environ.get("QA_LOCAL_ISO_RELEASE")
+    if mode == "sqlite" and local in ("V24.19 RC2", "V24.19 RC3"):
+        return local
+    return "V24.19 RC1"
+
 
 def enabled():
     return (db.get_setting("QA_NAV_V2418", "1" if db.get_database_mode() == "postgres" else "0") or "").strip() == "1"

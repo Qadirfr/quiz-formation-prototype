@@ -45,3 +45,9 @@ html,body{background:transparent;overflow:hidden}#root{padding:1px 1px 4px;displ
 @media(min-width:821px){#root .twocol{grid-template-columns:minmax(0,2fr) minmax(270px,1fr)}}
 @media(max-width:980px) and (min-width:641px){.metric .label{font-size:.84rem;gap:6px}.metric .num{font-size:1.5rem}.metric{padding:12px}.metrics{gap:10px}}
 @media(max-width:660px){#root{gap:13px}.tableCard .phead{flex-wrap:wrap}.metric .num{font-size:1.3rem}.metric .label{font-size:.79rem}.metric .ic{width:24px;height:24px}.metric{padding:11px 8px}}
+/* ISO seulement : le choix du terme de comparaison n'affecte pas les séries. */
+.iso-compare{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:-5px}
+.iso-step-list{display:grid;gap:9px;margin:12px 0}
+.iso-step{display:grid;grid-template-columns: minmax(0,1fr) minmax(0,1.05fr);gap:10px;text-align:left;align-items:center;padding:8px 0;border-bottom:1px solid #e6edea}
+.iso-step .dataBar{min-width:0;gap:6px}.iso-step .strip{min-width:25px}
+.iso-step:focus-visible{outline:2px solid #00795a;outline-offset:3px}

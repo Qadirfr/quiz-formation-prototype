@@ -1,4 +1,4 @@
-"""Private six-stage summaries and manual ISO messages for the navigation RC.
+"""Private pathway summaries and ISO messages for the navigation RC.
 
 All selections are recomputed by the server, not from an uploaded chart or
 learner-supplied identity. The CDPO trainer keeps the original V24.17 screens.
@@ -17,6 +17,7 @@ _NAMES = {"CDPO": "CDPO", _ISO: "ISO 27001 Lead Auditor"}
 _MARK = _NAMES[_ISO] + "\n\n"
 _DENIED = "Accès indisponible pour cette formation ou cette session."
 _NO_ROWS = "Aucun résultat disponible sur les six étapes. Les autres épreuves restent accessibles dans les résultats."
+_NO_ROWS_ISO = "Aucun résultat disponible sur ce parcours. Les autres épreuves restent accessibles dans les résultats."
 
 
 def _key(*parts):
@@ -81,6 +82,8 @@ def _summary(scope, people, collective):
             or collective and (len({p.get("uid") for p in people}) != len(people)
                                or any(not p.get("uid") for p in people))):
         raise ValueError("Vérifie le nombre de parcours sélectionnés.")
+    if scope == _ISO:
+        return _summary_iso(people, collective, minimum)
     label = "Examen blanc · Série " + ("1" if scope == "CDPO" else "A")
     stages = [_metric(name, [p["totals"][i] for p in people], minimum)
               for i, name in enumerate(("Positionnement", "Jour 1", "Jour 2", "Jour 3", "Jour 4", label))]
@@ -110,6 +113,54 @@ def _summary(scope, people, collective):
                          "   ·   Quatre journées et première série d’examen blanc")
 
 
+
+def _summary_iso(people, collective, minimum):
+    """Les comparaisons A et B ont leurs propres effectifs appariés."""
+    def value(p, key, i):
+        values = p[key]
+        return values[i] if i < len(values) else None
+
+    labels = ("Positionnement", "Jour 1", "Jour 2", "Jour 3", "Jour 4",
+              "Examen blanc A", "P20+", "Examen blanc B")
+    stages = [_metric(labels[i], [value(p, "totals", i) for p in people], minimum)
+              for i in nav_scores.ISO_ORDER]
+
+    def by_domain(i):
+        detail = [value(p, "stages", i) for p in people if value(p, "stages", i)]
+        if collective and 0 < sum(bool(value(p, "totals", i)) for p in people) - len(detail) < minimum:
+            detail = []
+        # Si une seule personne contribue à un domaine, masquer toute la
+        # ventilation de cette étape plutôt que permettre un calcul par différence.
+        if collective and any(0 < sum(row[j][1] > 0 for row in detail) < minimum
+                              for j in range(7)):
+            detail = []
+        return [_metric(f"D{j+1} · {name}", [row[j] for row in detail], minimum)
+                for j, name in enumerate(nav_scores.DOMAINS[_ISO])]
+
+    def gap_between(a, b, flag):
+        paired = [p for p in people if p.get(flag) and value(p, "totals", a) and value(p, "totals", b)]
+        if len(paired) < minimum:
+            return "—"
+        sizes = [sum(bool(value(p, "totals", i)) for p in people) for i in (a, b)]
+        if any(0 < size-len(paired) < minimum for size in sizes):
+            return "—"
+        def rate(i):
+            return 100 * fsum(p["totals"][i][0] for p in paired) / fsum(p["totals"][i][1] for p in paired)
+        delta = round(rate(b)-rate(a), 2)
+        return ("+" if delta > 0 else "") + _fmt(delta) + " pts" + (
+            f" · {len(paired)} pers." if collective else "")
+
+    return dict(collective=collective, stages=stages, domains=by_domain(5), domains_b=by_domain(7),
+                gap=gap_between(0, 5, "paired"), gap_b=gap_between(0, 7, "paired_b"),
+                gap_ab=gap_between(5, 7, "paired_ab"),
+                subtitle=(f"{len(people)} comptes sélectionnés" if collective else "Parcours personnel") +
+                         "   ·   Quatre journées et huit évaluations",
+                note=("Premier positionnement, dernière remise de chaque autre activité. "
+                      "Les écarts sont calculés sur les mêmes personnes dans l’ordre des remises. "
+                      "Un écart de score ne prouve pas une progression. " +
+                      ("Le tiret indique une absence ou un résultat masqué (confidentialité)." if collective else
+                       "Le tiret indique une absence de résultat ou de détail.")))
+
 def _table(rows, collective, label):
     def item(row):
         return {label: row["name"], **({"Remises": row["count"]} if collective else {}),
@@ -119,12 +170,19 @@ def _table(rows, collective, label):
 
 def _show(report, *, detail=False):
     if all(row["rate"] == "—" for row in report["stages"]):
-        st.info("Aucune étape ne réunit trois remises dans cette sélection." if report["collective"] else _NO_ROWS)
+        st.info("Aucune étape ne réunit trois remises dans cette sélection." if report["collective"] else (_NO_ROWS_ISO if "gap_b" in report else _NO_ROWS))
         return False
     _table(report["stages"], report["collective"], "Étape")
+    if "gap_b" in report:
+        cols = st.columns(3)
+        for col, label, key in zip(cols, ("Initial → A", "Initial → B", "A → B"), ("gap", "gap_b", "gap_ab")):
+            col.metric(label, report[key])
     if detail:
-        st.subheader("Domaines de l’examen blanc")
+        st.subheader("Domaines de l’examen blanc" + (" A" if "domains_b" in report else ""))
         _table(report["domains"], report["collective"], "Domaine")
+        if "domains_b" in report:
+            st.subheader("Domaines de l’examen blanc B")
+            _table(report["domains_b"], report["collective"], "Domaine")
     st.caption(report["note"])
     return True
 
@@ -213,14 +271,14 @@ def _draft(cohort, kind, uids):
     return work
 
 
-def _add(work, note, message):
+def _add(work, note, message, source="Formateur"):
     typed = exchange.clean(message, public=True)
     if len(_MARK + typed) > 9000:
         raise ValueError("Le message dépasse la longueur autorisée.")
     private = note.strip() or "Aucune note privée."
     if " ".join(private.casefold().split()) in " ".join(typed.casefold().split()):
         raise ValueError("Retire la note privée de la zone destinée aux stagiaires.")
-    exchange.append(work, private, _MARK + typed, "Formateur")
+    exchange.append(work, private, _MARK + typed, source)
 
 
 def _publish(work, number, cohort, kind, uids):
@@ -250,7 +308,42 @@ def _download(kind, body, key, revision):
                            "text/plain", key=key+"_txt", on_click="ignore")
 
 
-def _editor(cohort, kind, selected, signature, names):
+def _agent_panel(work, stats, kind):
+    """Same revision and human approval as the existing manual editor."""
+    if not stats or not stats["activites"]:
+        st.info("L’échange avec l’agent nécessite des résultats publiés. La rédaction manuelle reste disponible.")
+        return
+    from utils import iso_orientation
+    n, ref = len(work["versions"])+1, work["ref"]
+    key = f"nvo_agent_{ref}_{n}_"
+    data = iso_orientation.package(stats, ref, n, _sim())
+    with st.expander("Échange avec l’agent ISO 27001 Lead Auditor", expanded=not work["versions"]):
+        st.caption("Une sélection par conversation. Aucun envoi automatique. Les résultats individuels restent confidentiels même sans nom.")
+        with st.expander("Vérifier le JSON avant de le partager"):
+            st.json(data, expanded=False)
+        suffix = f"{kind}_{ref}_R{n:02d}"
+        cols = st.columns(2)
+        cols[0].download_button("1 · Parcours JSON", exchange.encode(data), f"ISO_LA_Parcours_{suffix}.json",
+                              "application/json", key=key+"json", on_click="ignore")
+        cols[1].download_button("2 · Consigne TXT", iso_orientation.instructions(data).encode("utf-8"),
+                              f"ISO_LA_Consigne_{suffix}.txt", "text/plain", key=key+"txt", on_click="ignore")
+        st.caption("Première ligne attendue. Joins les deux exports à l’agent spécialisé ISO.")
+        st.code(exchange.header(ref, n), language=None)
+        with st.form(key+"import"):
+            raw = st.text_area(f"Retour complet de l’agent · R{n:02d}", height=185, max_chars=19000,
+                               placeholder=f"{exchange.header(ref, n)}\n[FORMATEUR]\n…\n[MESSAGE {kind.upper()}]\n…\n[FIN]")
+            if st.form_submit_button("Enregistrer le retour de l’agent"):
+                try:
+                    note, body = exchange.parse(raw, ref, n, kind)
+                    _add(work, note, body, "Agent ISO")
+                except ValueError as exc:
+                    st.warning(str(exc))
+                else:
+                    work["edit"] = False
+                    st.rerun()
+
+
+def _editor(cohort, kind, selected, signature, names, stats=None):
     uids = [p["uid"] for p in selected]
     drafts = st.session_state.setdefault("_nav_iso_drafts", {})
     if signature not in drafts:
@@ -261,7 +354,9 @@ def _editor(cohort, kind, selected, signature, names):
     record = work["versions"][-1] if n else {}
     destination = ", ".join(names[uid] for uid in uids)
     st.text("Destinataires · "+destination)
+    _agent_panel(work, stats, kind)
     if not n or work.get("edit"):
+        st.markdown("**Rédaction manuelle**")
         with st.form(key+"edit"):
             st.caption("Les brouillons et les notes privées restent dans cet espace de travail. Enregistre avant de changer de sélection.")
             note = st.text_area("Note privée du formateur", value=record.get("note", ""),
@@ -282,6 +377,7 @@ def _editor(cohort, kind, selected, signature, names):
                 st.rerun()
         return
     st.subheader(f"Version R{n:02d}")
+    st.caption(record["source"] + " · Référence " + work["ref"])
     with st.expander("Note privée du formateur · jamais publiée"):
         st.text(record["note"])
     if n > 1:
@@ -347,7 +443,7 @@ def bilan(scope, cohort):
     try:
         _guard(scope, cohort, messages=True)
         st.header("Bilan pédagogique")
-        st.caption("ISO 27001 Lead Auditor · Rédaction manuelle. L’agent spécialisé CDPO reste réservé au CDPO. Aucun envoi par courriel.")
+        st.caption("ISO 27001 Lead Auditor · Agent spécialisé ou rédaction manuelle. Aucun envoi par courriel.")
         if st.session_state.pop("_nav_iso_withdrawn", None) == cohort:
             st.success("Publication retirée. Les copies déjà téléchargées sont conservées.")
         options = ["Bilan collectif · 4 jours", "Orientation individuelle", "Messages publiés"]
@@ -365,8 +461,10 @@ def bilan(scope, cohort):
         report = _summary(scope, selected, collective)
         if not _show(report):
             st.caption("En l’absence de données suffisantes, limite le message à des consignes de travail, sans conclusion sur les acquis.")
-        signature = _key(scope, cohort, kind, selected)
-        _editor(cohort, kind, selected, signature, _names(people))
+        from utils import iso_orientation
+        stats = iso_orientation.build(cohort, [p["uid"] for p in selected], collective=collective)
+        signature = _key(scope, cohort, kind, selected, stats)
+        _editor(cohort, kind, selected, signature, _names(people), stats)
     except (ValueError, PermissionError, RuntimeError, OSError):
         st.warning("Bilan indisponible. Vérifie la sélection, les accès et les résultats enregistrés.")
 

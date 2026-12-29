@@ -43,6 +43,8 @@ class _Page(style._Document):
         self.text(_END, 810, f"{number} / {pages}", 9, style._BOLD, style._NAVY, "right")
 
     def book(self, report):
+        if self.course == _COURSES["ISO27001_LA"]:
+            return self.book_iso(report)
         self.start(1, 1)
         self.text(_X, 137, report["subtitle"], 10, style._REG, style._SOFT)
         stages, domains = report["stages"], report["domains"]
@@ -65,6 +67,32 @@ class _Page(style._Document):
         self.table(479, "Domaine", domains)
         self.box(_X, 709, style._SPAN, 66, style._FAINT, 6)
         self.para(_X+11, 727, style._SPAN-22, report["note"], 8.9, style._REG, style._SOFT, 12.5)
+        self.c.showPage()
+
+    def book_iso(self, report):
+        self.start(1, 2)
+        self.text(_X, 137, report["subtitle"], 10, style._REG, style._SOFT)
+        self.text(_X, 168, "Résultats par étape", 14.5, style._BOLD, style._DARK)
+        self.table(184, "Activité", report["stages"])
+        self.text(_X, 468, "Écarts à effectif constant", 14.5, style._BOLD, style._DARK)
+        for j, (label, key) in enumerate((("Positionnement → A", "gap"), ("Positionnement → B", "gap_b"),
+                                         ("Examen A → B", "gap_ab"))):
+            y = 486 + j * 44
+            self.box(_X, y, style._SPAN, 36, style._MINT, 5)
+            self.text(_X+12, y+23, label, 11, style._BOLD, style._GREEN)
+            self.text(_END-12, y+23, report[key], 12, style._BOLD, style._DARK, "right")
+        self.box(_X, 642, style._SPAN, 100, style._FAINT, 6)
+        self.para(_X+11, 660, style._SPAN-22, report["note"], 9.5, style._REG, style._SOFT, 13)
+        self.c.showPage()
+        self.start(2, 2)
+        self.text(_X, 125, "Ventilation par domaine", 20, style._SERIF, style._NAVY)
+        for title, top, rows in (("Examen blanc A", 160, report["domains"]),
+                                 ("Examen blanc B", 435, report["domains_b"])):
+            self.text(_X, top, title, 14.5, style._BOLD, style._DARK)
+            self.table(top+13, "Domaine", rows)
+        self.para(_X, 718, style._SPAN, "Consulte les corrections et les sous-domaines dans les résultats. "
+                  "Le bilan décrit des résultats d’évaluation, sans garantie de certification.",
+                  9.5, style._REG, style._SOFT, 13)
         self.c.showPage()
 
     def table(self, y, label, rows):
@@ -118,8 +146,9 @@ class _Page(style._Document):
 
 
 def book(scope, report, *, simulation=False):
-    if (scope not in _COURSES or len(report["stages"]) != 6
-            or len(report["domains"]) != (7 if scope == "ISO27001_LA" else 3)):
+    if (scope not in _COURSES or len(report["stages"]) != (8 if scope == "ISO27001_LA" else 6)
+            or len(report["domains"]) != (7 if scope == "ISO27001_LA" else 3)
+            or scope == "ISO27001_LA" and len(report.get("domains_b", [])) != 7):
         raise ValueError("Livret incomplet.")
     with style._PDF_LOCK, BytesIO() as data:
         style._fonts()

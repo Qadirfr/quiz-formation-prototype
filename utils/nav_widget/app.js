@@ -43,17 +43,24 @@ head=(s,m='',r='')=>`<div class="phead"><div><h2>${s}</h2>${m?`<div class="quiet
 field=(label,ctrl)=>`<label class="field"><span>${label}</span>${ctrl}</label>`,
 fr=(n,p=2)=>Number(n).toLocaleString('fr-FR',{maximumFractionDigits:p,roundingMode:'halfEven'}),pct=(n,p=2)=>n==null?'—':fr(n,p)+' %',sum=arr=>arr.reduce((a,b)=>a+b,0),
 bar=n=>`<div class="dataBar"><span class="strip"><i style="width:${n||0}%"></i></span><b>${pct(n,2)}</b></div>`;
-const stages=['Initial','Jour 1','Jour 2','Jour 3','Jour 4','Examen'],stageTitles=['Positionnement','Atelier du jour 1','Atelier du jour 2','Atelier du jour 3','Atelier du jour 4','Examen blanc · Série 1'];
+const baseStages=['Initial','Jour 1','Jour 2','Jour 3','Jour 4','Examen'],baseTitles=['Positionnement','Atelier du jour 1','Atelier du jour 2','Atelier du jour 3','Atelier du jour 4','Examen blanc · Série 1'];
+let stages=baseStages,stageTitles=baseTitles,stepIds=[0,1,2,3,4,5],comparison=5
+const compareTitle=()=>data.iso?'Examen '+(comparison===7?'B':'A'):'Examen blanc'
+const compareControl=()=>data.iso?'<div class="iso-compare"><span class="sm">Comparer au positionnement</span>'+tabs([['5','Examen A'],['7','Examen B']],String(comparison),'compare')+'</div>':''
 const diff=(n,unit=' pts')=>n==null?'—':(n>0?'+':n<0?'−':'')+fr(Math.abs(n))+unit
 function metric(text,value,m,k,clr,act){
  return B(act,`<span class="label">${ic(k,clr)}${text}</span><span><span class="num">${value}</span><span class="sm">${m}</span></span>`,'','metric')
 }
 function chart(){
+ if(data.iso && innerWidth<600){
+   const lines=stepIds.map(i=>{const sc=score(i);return B('stage:'+i,'<span>'+stageTitles[i]+'</span>'+bar(sc.p),'','iso-step')}).join('')
+   return panel(head('Résultats par étape')+'<div class="iso-step-list">'+lines+'</div><div class="chartFoot">'+I('info')+detailLabel()+'</div>','chartpanel')
+ }
  const tiny=innerWidth<600,small=innerWidth<1261&&innerWidth>1050
  const w=tiny?350:small?514:640,h=tiny?224:small?238:234,top=28,base=h-34,margin=tiny?41:53
- let xs=stages.map((_,i)=>margin+(w-margin-(tiny?29:44))*i/5)
+ let xs=stepIds.map((_,i)=>margin+(w-margin-(tiny?29:44))*i/(stepIds.length-1))
  const Y=y=>base-(base-top)*y/100
- const s=stages.map((_,i)=>score(i))
+ const s=stepIds.map(i=>score(i))
  const lines=[0,25,50,75,100].map(n=>`<path d="M${margin-1} ${Y(n)} H${w-10}" fill="none" stroke="#dce8e2" stroke-dasharray="4 4"/><text x="${margin-9}" y="${Y(n)+4}" text-anchor="end">${n}${tiny?'':' %'}</text>`).join('')
  let path='',marks='',area=''
  s.forEach(({p,n,got,total},i)=>{
@@ -61,10 +68,10 @@ function chart(){
  if(p!=null){
  if(!i||s[i-1].p==null){path+='M'+x+' '+y;area+='M'+x+' '+base+'L'+x+' '+y}
  else{const a=xs[i-1],prev=Y(s[i-1].p),dx=(x-a)*.35;let cmd='C'+(a+dx)+' '+prev+' '+(x-dx)+' '+y+' '+x+' '+y;path+=cmd;area+=cmd}
- if(i===5||s[i+1].p==null)area+='L'+x+' '+base+'Z'
+ if(i===s.length-1||s[i+1].p==null)area+='L'+x+' '+base+'Z'
  }
- const caption=stageTitles[i]+' · '+(n?pct(p)+' · '+got+'/'+total+' · '+n+' remise'+(n>1?'s':''):'Pas de résultat pour les domaines choisis')
- marks+=`<g role="button" tabindex="0" data-act="stage:${i}" aria-label="${caption}"><title>${caption}</title><rect x="${x-19}" y="0" width="38" height="${h}" fill="transparent"/>${n?`<circle class="halo" cx="${x}" cy="${y}" r="13" fill="#008662"/><circle cx="${x}" cy="${y}" r="4.8" fill="white" stroke="#00795a" stroke-width="3"/><text class="value" text-anchor="middle" x="${x}" y="${y-14}">${pct(p,tiny?0:2)}</text>`:`<text x="${x}" y="${base-10}" text-anchor="middle">—</text>`}<text x="${x}" y="${h-8}" text-anchor="middle">${tiny&&i>0&&i<5?'J'+i:stages[i]}</text></g>`
+ const ix=stepIds[i], caption=stageTitles[ix]+' · '+(n?pct(p)+' · '+got+'/'+total+' · '+n+' remise'+(n>1?'s':''):'Pas de résultat pour les domaines choisis')
+ marks+=`<g role="button" tabindex="0" data-act="stage:${ix}" aria-label="${caption}"><title>${caption}</title><rect x="${x-19}" y="0" width="38" height="${h}" fill="transparent"/>${n?`<circle class="halo" cx="${x}" cy="${y}" r="13" fill="#008662"/><circle cx="${x}" cy="${y}" r="4.8" fill="white" stroke="#00795a" stroke-width="3"/><text class="value" text-anchor="middle" x="${x}" y="${y-14}">${pct(p,tiny?0:2)}</text>`:`<text x="${x}" y="${base-10}" text-anchor="middle">—</text>`}<text x="${x}" y="${h-8}" text-anchor="middle">${(data.iso||tiny)&&ix>0&&ix<5?'J'+ix:data.iso&&ix===5?'A':data.iso&&ix===7?'B':stages[ix]}</text></g>`
  })
  return panel(head('Résultats par étape','','<span class="chartKey">'+(trainer()?'Groupe':'Mes scores')+'</span>')+`<div class="plot"><svg aria-label="Taux de réussite par étape" viewBox="0 0 ${w} ${h}"><defs><linearGradient id="area" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#20b886" stop-opacity=".24"/><stop offset="100%" stop-color="#20b886" stop-opacity=".015"/></linearGradient></defs>${lines}<path fill="url(#area)" d="${area}"/><path stroke="#00795a" d="${path}" stroke-width="3.3" fill="none"/>${marks}</svg></div><div class="chartFoot">${I('info')}${detailLabel()}</div>`,'chartpanel')
 }
@@ -87,10 +94,10 @@ function score(n,people=rows(),dd=data.filter){
  return {got,total,n:k,p:total>0?100*got/total:null}
 }
 const result=s=>s.n?fr(s.got)+'/'+fr(s.total):'—'
-const matched=(r,d)=>r.filter(p=>p.paired&&score(0,[p],d).n&&score(5,[p],d).n)
+const matched=(r,d)=>r.filter(p=>(comparison===7?p.paired_b:p.paired)&&score(0,[p],d).n&&score(comparison,[p],d).n)
 function delta(r=rows(),d=data.filter){
  const a=matched(r,d)
- return a.length?Math.round((score(5,a,d).p-score(0,a,d).p)*100)/100:null
+ return a.length?Math.round((score(comparison,a,d).p-score(0,a,d).p)*100)/100:null
 }
 function detailLabel(){
  if(data.filter.length)return 'Seules les remises ventilées dans les domaines choisis sont comptées.'
@@ -98,11 +105,11 @@ function detailLabel(){
  return 'Sélectionne un point pour consulter le détail de l’étape.'
 }
 function stats(){
- const a=score(0),b=score(5),pts=delta(),r=rows(),n=matched(r,data.filter).length
+ const a=score(0),b=score(comparison),pts=delta(),r=rows(),n=matched(r,data.filter).length
  const m=(x)=>x.n?result(x)+' points':'Aucune remise'
- return '<div class="metrics">'+(trainer()?metric('Stagiaires',r.length,data.count+' session'+(data.count>1?'s regroupées':' sélectionnée'),'people','','tab:people'):metric('Ateliers réalisés',r[0].totals.slice(1,5).filter(Boolean).length+' <em>/ 4</em>','Sur les quatre jours','learn','','tab:stages'))+
- metric('Positionnement',pct(a.p),m(a),'target','blue','stage:0')+metric('Examen blanc',pct(b.p),m(b),'clipboard','violet','stage:5')+
- metric('Écart de score',pts==null?'—':diff(pts,'')+' <em>pts</em>',!n?'Comparaison indisponible':trainer()?n+' parcours comparable'+(n>1?'s':''):'Initial et examen blanc','trend','amber','gap')+'</div>'
+ return compareControl()+'<div class="metrics">'+(trainer()?metric('Stagiaires',r.length,data.count+' session'+(data.count>1?'s regroupées':' sélectionnée'),'people','','tab:people'):metric('Ateliers réalisés',r[0].totals.slice(1,5).filter(Boolean).length+' <em>/ 4</em>','Sur les quatre jours','learn','','tab:stages'))+
+ metric('Positionnement',pct(a.p),m(a),'target','blue','stage:0')+metric(compareTitle(),pct(b.p),m(b),'clipboard','violet','stage:'+comparison)+
+ metric(data.iso?'Écart initial → '+(comparison===7?'B':'A'):'Écart de score',pts==null?'—':diff(pts,'')+' <em>pts</em>',!n?'Comparaison indisponible':trainer()?n+' parcours comparable'+(n>1?'s':''):'Initial et examen blanc','trend','amber','gap')+'</div>'
 }
 function tasks(){
  const items=trainer()?[['copies','edit','amber','Copies à corriger','Épreuves écrites'],['books','booklet','blue','Livrets pédagogiques','Préparer les restitutions'],['review','mail','violet','Bilan pédagogique','Groupe et orientation']]:[['activities','learn','amber','Mes activités','Quiz et ateliers'],['books','booklet','blue','Mes livrets','Consulter mes résultats'],['review','mail','violet','Mes conseils','Messages du formateur']]
@@ -112,27 +119,27 @@ function tasks(){
 const name=p=>safe(p.name)+(data.count>1?'<br><small>'+safe(p.cohort)+'</small>':'')
 const dom=i=>'D'+(i+1)+' · '+safe(data.domains[i])
 function peopleTable(){
- return table(['Stagiaire','Initial','Ateliers','Examen blanc','Écart',''],rows().map((p,i)=>{
+ return table(['Stagiaire','Initial','Ateliers',...(data.iso?['P20+','Examen A','Examen B']:['Examen blanc']),'Écart'+(data.iso?(comparison===7?' B':' A'):''),''],rows().map((p,i)=>{
  const id='person:'+i
- return [id,B(id,'<span class="avatar av'+(i%5)+'">'+safe(p.name.slice(-1))+'</span><span>'+name(p)+'</span>','','subtle'),pct(score(0,[p]).p),p.totals.slice(1,5).filter(Boolean).length+' / 4',bar(score(5,[p]).p),tag(diff(delta([p])),delta([p])<0?'gold':''),I('right')]
+ return [id,B(id,'<span class="avatar av'+(i%5)+'">'+safe(p.name.slice(-1))+'</span><span>'+name(p)+'</span>','','subtle'),pct(score(0,[p]).p),p.totals.slice(1,5).filter(Boolean).length+' / 4',...(data.iso?[bar(score(6,[p]).p),bar(score(5,[p]).p),bar(score(7,[p]).p)]:[bar(score(5,[p]).p)]),tag(diff(delta([p])),delta([p])<0?'gold':''),I('right')]
  }))
 }
 function domainsTable(){
- return table(['Domaine','Initial','Examen blanc','Écart',''],domainIds().map(i=>{
+ return table(['Domaine','Initial',...(data.iso?['Examen A','Examen B']:['Examen blanc']),'Écart'+(data.iso?(comparison===7?' B':' A'):''),''],domainIds().map(i=>{
  const id='domain:'+i, gap=delta(rows(),[i])
- return [id,B(id,dom(i),'','link'),pct(score(0,rows(),[i]).p),bar(score(5,rows(),[i]).p),tag(diff(gap),gap<0?'gold':''),I('right')]
+ return [id,B(id,dom(i),'','link'),pct(score(0,rows(),[i]).p),...(data.iso?[bar(score(5,rows(),[i]).p),bar(score(7,rows(),[i]).p)]:[bar(score(5,rows(),[i]).p)]),tag(diff(gap),gap<0?'gold':''),I('right')]
  }))
 }
 function stageTable(rr=rows(),dd=data.filter){
- return table(['Étape',...(trainer()?['Remises']:[]),'Points','Taux de réussite'],stageTitles.map((t,i)=>{
- const s=score(i,rr,dd)
+ return table(['Étape',...(trainer()?['Remises']:[]),'Points','Taux de réussite'],stepIds.map(i=>{
+ const t=stageTitles[i],s=score(i,rr,dd)
  return [null,t,...(trainer()?[s.n]:[]),result(s),bar(s.p)]
  }))
 }
 function breakdown(){
  const choices=[...(trainer()?[['people','Stagiaires']]:[]),['domains','Domaines'],['stages','Étapes']]
  return panel(head(trainer()?(data.count>1?'Suivi des sessions':'Suivi de la session'):'Détail de ma progression','',tabs(choices,tab))+
- (tab==='people'?peopleTable():tab==='domains'?domainsTable():stageTable())+'<div style="padding:14px 20px" class="sm">Premier positionnement, puis dernière remise par étape · '+stageTitles[5]+'. Les autres séries et les écrits sont dans les résultats.</div>','tableCard')
+ (tab==='people'?peopleTable():tab==='domains'?domainsTable():stageTable())+'<div style="padding:14px 20px" class="sm">Premier positionnement, puis dernière remise par étape · '+(data.iso?'P20+, examens A et B distincts. Les écrits sont dans les résultats.':stageTitles[5]+'. Les autres séries et les écrits sont dans les résultats.')+'</div>','tableCard')
 }
 function details(){
  if(!detail)return ''
@@ -140,7 +147,7 @@ function details(){
  let t,body
  if(k==='gap'){
  const rr=matched(rows(),data.filter)
- t='Écart entre le positionnement et l’examen'
+ t=data.iso?'Écart entre le positionnement et '+compareTitle():'Écart entre le positionnement et l’examen'
  body='<p>Seuls les parcours avec les deux remises dans cet ordre sont comparés. L’écart en points de pourcentage ne mesure pas à lui seul la maîtrise professionnelle.</p><br>'+stageTable(rr)
  }else if(k==='person'){t=name(rows()[i]);body=stageTable([rows()[i]])}
  else if(k==='domain'){t=dom(i);body=stageTable(rows(),[i])}
@@ -164,9 +171,9 @@ function activate(el){
   return
  }
  const wasCard=el.classList.contains('metric')
- if(kind==='tab'){tab=key;detail=null}else detail=kind==='close'?null:a
+ if(kind==='compare'&&data.iso&&['5','7'].includes(key)){comparison=Number(key);detail=null}else if(kind==='tab'){tab=key;detail=null}else detail=kind==='close'?null:a
  render()
- const element=detail?$('.details .link'):kind==='tab'?$('.pilltab.on'):$('.plot [data-act],.metric')
+ const element=detail?$('.details .link'):kind==='compare'?$('.iso-compare .pilltab.on'):kind==='tab'?$('.pilltab.on'):$('.plot [data-act],.metric')
  element?.focus({preventScroll:true})
  if(detail||wasCard)element?.scrollIntoView({block:'nearest'})
 }
@@ -177,10 +184,12 @@ window.addEventListener('message',e=>{
  host=e.origin
  data=e.data.args.payload
  const key=JSON.stringify(data)
- if(key!==previous){detail=null;tab=trainer()?'people':data.path?'stages':'domains';previous=key}
- stageTitles[5]='Examen blanc · Série '+(data.iso?'A':'1')
+ if(key!==previous){detail=null;comparison=5;tab=trainer()?'people':data.path?'stages':'domains';previous=key}
+ stages=data.iso?[...baseStages.slice(0,5),'Examen A','P20+','Examen B']:baseStages
+ stageTitles=data.iso?[...baseTitles.slice(0,5),'Examen blanc A','P20+','Examen blanc B']:baseTitles
+ stepIds=data.iso?[0,1,2,3,4,6,5,7]:[0,1,2,3,4,5]
  render()
 })
 new ResizeObserver(()=>post('streamlit:setFrameHeight',{height:Math.ceil(document.body.getBoundingClientRect().height)+3})).observe(document.body)
-window.addEventListener('resize',()=>{if(data&&!!$('.plot')&&($('.plot svg').viewBox.baseVal.width===350)!==(innerWidth<600))render()})
+window.addEventListener('resize',()=>{if(data&&!data.path&&data.routes.includes('dash')&&(data.iso? (!!$('.iso-step-list'))!==(innerWidth<600):!!$('.plot')&&($('.plot svg').viewBox.baseVal.width===350)!==(innerWidth<600)))render()})
 post('streamlit:componentReady',{apiVersion:1})

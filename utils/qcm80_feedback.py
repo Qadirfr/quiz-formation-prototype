@@ -30,6 +30,42 @@ def _iso_audit(q):
     return _iso_day(q) or (q.get("training_scope") == "ISO27001_LA" and q.get("iso_mock_v") == 1)
 
 
+def iso_nonresponse_label(question, record):
+    """Distinguish a deliberate ISO pass from a timed exam omission on the saved copy."""
+    if (not isinstance(question, dict) or question.get("training_scope") != "ISO27001_LA"
+            or question.get("type") != "single_choice" or record.get("is_correct") is not False):
+        return None
+
+    case_id = _text(question.get("case_id"))
+    answer = record.get("user_answer_json")
+    if not isinstance(answer, str):
+        return None
+    choice = _read(answer.strip())
+    omitted = _identity(_text(record.get("selected_feedback"))) == "sans réponse"
+    exam = (question.get("iso_mock_v") == 1
+            or case_id.startswith(("ISO27001-LA-EBA-", "ISO27001-LA-EBB-"))
+            or question.get("question_set_type") == "Examen blanc")
+    # qcm80.grade stores the same internal marker as an explicit pass. Only
+    # a confirmed omission in the exam context warrants the separate title.
+    if exam:
+        if omitted and (not choice or _identity(choice) == "je ne sais pas encore"):
+            return "Sans réponse"
+        return None
+
+    # Ignore unrecognised snapshots and never reconstruct choices from the live quiz.
+    practice = (_iso_day(question) or case_id.startswith(("ISO27001-LA-PRE-", "QA-ISO27001-LA-P20-"))
+                or re.fullmatch(r"ISO27001-LA-J[1-4]-Q[0-9]{2}", case_id))
+    if not practice or omitted or not choice:
+        return None
+    # Legacy positioning questions can store the letter of the pass option.
+    from utils.choice_evaluation import resolve_answer_label_and_text
+    options = question.get("options")
+    if not isinstance(options, list):
+        return None
+    _, text = resolve_answer_label_and_text(choice, options)
+    return "Abstention" if _identity(text) == "je ne sais pas encore" else None
+
+
 def sections(question, record):
     """Use only the saved question and answers, preserving unknown formats."""
     q = question

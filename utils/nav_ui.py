@@ -99,7 +99,7 @@ def _sidebar(code, authorized, logout, features, account=None):
         if st.button("Se déconnecter",key="qa18_logout",width="stretch"):
             logout()
     label = "Formateur" if staff else "Stagiaire"
-    st.html('<div class="n18bar">Quiz Formation<span class="version">V24.19 RC1</span>'
+    st.html('<div class="n18bar">Quiz Formation<span class="version">'+scope.version_label(code)+'</span>'
             '<span class="activecourse">'+scope.NAMES[code]+'</span>'
             '<span class="role">'+label+'</span></div>')
     return page, routes
@@ -150,6 +150,10 @@ def _summary(code,groups,domains,routes,account=None,learner=None,path=False):
         return
     # The browser only needs displayed points. Never serialize roster keys.
     safe=[{k:p[k] for k in ("name","cohort","totals","stages","paired")} for p in model["people"]]
+    if code == scope.ISO:
+        for row, person in zip(safe, model["people"]):
+            row["paired_b"] = person["paired_b"]
+            row["paired_ab"] = person["paired_ab"]
     payload=dict(people=safe,domains=model["domains"],staff=account is None,
                  count=len(groups),filter=domains,iso=code==scope.ISO,
                  path=path,course="Certified Data Protection Officer" if code==scope.CDPO else scope.NAMES[code],

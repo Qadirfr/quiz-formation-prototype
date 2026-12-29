@@ -1608,10 +1608,8 @@ def render_global_progress(
     else:
         kinds = [results_hub.modality(a, infer_assessment_type) for a in chronological]
         options = list(dict.fromkeys(kinds))
-        selected = st.multiselect(
-            "Types d’évaluation inclus dans la vue globale",
-            options=options, default=options, key="learner_global_assessment_types",
-        )
+        from utils import nav_access
+        selected = nav_access.assessment_types(options)
         filtered_attempts = [a for a, kind in zip(chronological, kinds) if kind in selected]
     titles = {attempt.get("id"): attempt.get("quiz_title") for attempt in filtered_attempts}
     from utils.subdomain_chart import display_rows
@@ -1877,7 +1875,7 @@ def render_attempt_report(attempt: Dict[str, Any], details: List[Dict[str, Any]]
                     st.caption(f"Réponse : {answer.get('user_answer_json') or '-'}")
                 st.info("Cette question mesure votre perception de maîtrise et n’entre pas dans le score.")
 
-    from utils import decision_tools
+    from utils import decision_tools, qcm80_feedback
     decision_tools.render_report(details)
     st.markdown("### Réponses détaillées")
     for answer in details:
@@ -1891,15 +1889,9 @@ def render_attempt_report(attempt: Dict[str, Any], details: List[Dict[str, Any]]
         if iso_pre and saved_question.get("type") == "branching_scenario":
             answer = dict(answer, selected_feedback=(answer.get("selected_feedback") or "").replace(
                 ".. Conséquence", ". Conséquence"))
-        abstention_iso = False
-        if iso_pre and saved_question.get("type") == "single_choice" and ok is False:
-            from utils.choice_evaluation import resolve_answer_label_and_text
-            _, texte_choisi = resolve_answer_label_and_text(
-                parse_json_text(answer.get("user_answer_json")), saved_question.get("options") or []
-            )
-            abstention_iso = texte_choisi.strip().casefold() == "je ne sais pas encore"
-        if abstention_iso:
-            label = "Abstention"
+        nonresponse = qcm80_feedback.iso_nonresponse_label(saved_question, answer)
+        if nonresponse:
+            label = nonresponse
             box = st.info
         elif iso_pre and 0 < float(answer.get("score") or 0) < 1:
             label = "Partiellement correct"
@@ -1936,7 +1928,6 @@ def render_attempt_report(attempt: Dict[str, Any], details: List[Dict[str, Any]]
                     # The complete saved correction already includes the key,
                     # skill and revision advice. Never append generic feedback.
                     continue
-                from utils import qcm80_feedback
                 if qcm80_feedback.render(snapshot, answer):
                     continue
                 render_answer_summary(snapshot, answer)
@@ -1986,7 +1977,7 @@ def login_screen() -> None:
     render_v22_13_login_home_intro()
     from utils import nav_scope
     if nav_scope.enabled():
-        st.caption("Quiz Formation · V24.19 RC1")
+        st.caption("Quiz Formation · " + nav_scope.version_label())
 
     if st.query_params.get("epreuve") == "ecrit":
         st.subheader("Examen écrit CDPO")

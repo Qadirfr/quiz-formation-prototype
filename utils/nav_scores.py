@@ -1,4 +1,4 @@
-"""Lecture seule des six repères du parcours, sans contenu des copies.
+"""Lecture seule des repères du parcours, sans contenu des copies.
 
 Les autres séries et les écrits restent accessibles dans les vues détaillées.
 Les tentatives ne sont jamais rapprochées à partir d'un prénom ou d'un libellé
@@ -27,6 +27,14 @@ DOMAINS = {
                      "Programme et suivi"),
 }
 STAGES = ("Initial", "Jour 1", "Jour 2", "Jour 3", "Jour 4", "Examen")
+# Conserver l'index 5 pour l'examen A et les anciens consommateurs.
+ISO_STAGES = (*STAGES[:5], "Examen A", "P20+", "Examen B")
+ISO_ORDER = (0, 1, 2, 3, 4, 6, 5, 7)
+ISO_CODES = ("Initial", "J1", "J2", "J3", "J4", "Examen A", "P20+", "Examen B")
+
+
+def stage_names(scope):
+    return ISO_STAGES if scope == "ISO27001_LA" else STAGES
 _DENIED = "Accès au parcours indisponible pour cette sélection."
 _INITIAL = re.compile(r"\b(?:pre ?assessment|pre ?test|evaluation (?:initiale|prealable)|positionnement initial)\b")
 _DAY = re.compile(r"\b(?:journee|jour|atelier|j) *(?:n *)?0?([1-4])\b")
@@ -42,15 +50,21 @@ def _stage(scope, row):
     name = model._fold(row.get("quiz_title"))
     if not _SCOPE[scope].search(name):
         return None
-    if (re.search(r"\b(?:ecrit|redactionnel|cisa|p *20)\b", name)
-            or (scope == "CDPO" and re.search(r"\b(?:iso *(?:iec *)?27001|lead auditor)\b", name))
+    if (re.search(r"\b(?:ecrit|redactionnel|cisa)\b", name)
+            or (scope == "CDPO" and (re.search(r"\b(?:iso *(?:iec *)?27001|lead auditor)\b", name)
+                                    or re.search(r"\bp *20\b", name)))
             or (scope == "ISO27001_LA" and _SCOPE["CDPO"].search(name))):
         return None
+    if scope == "ISO27001_LA" and re.search(r"\bp *20\b", name):
+        return 6 if row.get("max_score") == 20 else None
     if _INITIAL.search(name):
         return 0
     if re.search(r"\bexam(?:en)?\b", name):
         if row.get("max_score") == 80 and _EXAM[scope].search(name):
             return 5
+        if (scope == "ISO27001_LA" and row.get("max_score") == 80
+                and re.search(r"\b(?:examen blanc|serie|sujet) *(?:qcm *)?b\b", name)):
+            return 7
         return None
     day = _DAY.search(name)
     if not day and scope == "CDPO":
@@ -73,9 +87,8 @@ def _breakdown(parts, total, count):
     return marks
 
 
-def _project(scope, cohort, roster, records, *, personal=False):
-    """Une seule note par compte et étape. Les blancs restent des absences."""
-    members = {member["login"]: member for member in roster}
+def _choose(scope, members, records):
+    """Sélection interne commune, avec les détails historiques retenus."""
     groups = defaultdict(list)
     for row in records:
         attempt_id = row.get("attempt_id")
@@ -99,8 +112,14 @@ def _project(scope, cohort, roster, records, *, personal=False):
         previous = attempts[login].get(step)
         if previous and (key >= previous[0] if step == 0 else key <= previous[0]):
             continue
-        attempts[login][step] = (key, total, _breakdown(parts, total, len(DOMAINS[scope])))
+        attempts[login][step] = (key, total, _breakdown(parts, total, len(DOMAINS[scope])), parts)
+    return attempts
 
+
+def _project(scope, cohort, roster, records, *, personal=False):
+    """Une seule note par compte et étape. Les blancs restent des absences."""
+    members = {member["login"]: member for member in roster}
+    attempts = _choose(scope, members, records)
     counts = Counter()
     people = []
     for login, member in members.items():
@@ -111,11 +130,14 @@ def _project(scope, cohort, roster, records, *, personal=False):
         if counts[name] > 1:
             name += f" ({counts[name]})"
         chosen = attempts[login]
-        ordered = [chosen.get(i) for i in range(len(STAGES))]
+        ordered = [chosen.get(i) for i in range(len(stage_names(scope)))]
         people.append(dict(name=name, cohort="" if personal else cohort,
                            totals=[v[1] if v else None for v in ordered],
                            stages=[v[2] if v else None for v in ordered],
                            paired=bool(0 in chosen and 5 in chosen and chosen[0][0] < chosen[5][0])))
+        if scope == "ISO27001_LA":
+            people[-1]["paired_b"] = bool(0 in chosen and 7 in chosen and chosen[0][0] < chosen[7][0])
+            people[-1]["paired_ab"] = bool(5 in chosen and 7 in chosen and chosen[5][0] < chosen[7][0])
         if not personal and "uid" in member:
             people[-1]["uid"] = member["uid"]
     return people
@@ -195,4 +217,4 @@ def build(scope, cohorts, account=None, learner=None):
             members = _members(scope, group)
             records = progress_quiz.quiz_records(group, logins=[m["login"] for m in members])
             people.extend(_project(scope, group, members, records))
-    return dict(people=people, domains=list(DOMAINS[scope]), stages=list(STAGES))
+    return dict(people=people, domains=list(DOMAINS[scope]), stages=list(stage_names(scope)))

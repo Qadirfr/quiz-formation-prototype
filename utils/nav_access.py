@@ -14,6 +14,7 @@ import streamlit as st
 from utils import db_runtime as db, enrolment, learner_db, nav_scope, quiz_progress, written_exam
 
 _REGISTRY = "_nav_verified_invitations"
+_RESULT_TYPES = "_qa_result_types_by_course"
 _SCOPES = (nav_scope.CDPO, nav_scope.ISO)
 _DENIED = "Accès indisponible. Vérifie ton autre invitation et sa période de validité."
 _BUSY = ("Une activité est en cours. Termine-la avant de changer de formation. "
@@ -110,8 +111,53 @@ def register(account):
     active, grants = s.get(_REGISTRY, (None, {}))
     if active != scope or grants.get(scope) != grant:
         # A fresh sign-in must not inherit another sign-in's cached grants.
+        s.pop(_RESULT_TYPES, None)
         s[_REGISTRY] = (scope, {scope: grant})
     return scope
+
+
+def _filter_owner():
+    """Only the currently verified learner may supply a filter preference."""
+    s = st.session_state
+    code, grants = s.get(_REGISTRY, (None, {}))
+    grant = grants.get(code)
+    if (s.get("role") != "learner" or code not in _SCOPES or code != s.get("_nav_scope")
+            or grant is None or s.get("enrol_revision") != grant.revision
+            or (s.get("learner") or {}).get("id") != grant.learner_id):
+        return None
+    return (grant.learner_id, grant.revision, code)
+
+
+def _remember_types(owner, widget, options):
+    # Store only labels from this view, never attempts or raw widget state.
+    s = st.session_state
+    if widget not in s or owner != _filter_owner():
+        return
+    chosen = tuple(item for item in options if item in s[widget])
+    prefs = dict(s.get(_RESULT_TYPES, {}))
+    if chosen == options:
+        prefs.pop(owner, None)  # all, including future types
+    else:
+        prefs[owner] = chosen  # an intentionally empty selection is valid
+    s[_RESULT_TYPES] = prefs
+
+
+def assessment_types(options):
+    """Keep the original multiselect and isolate its state across course switches."""
+    title = "Types d’évaluation inclus dans la vue globale"
+    owner = _filter_owner()
+    if owner is None:
+        return st.multiselect(title, options=options, default=options,
+                              key="learner_global_assessment_types")
+    allowed = tuple(options)
+    saved = st.session_state.get(_RESULT_TYPES, {}).get(owner)
+    initial = options if saved is None else [x for x in allowed if x in saved]
+    # Streamlit reuses widget values on a rerun. A course or option change must
+    # create a fresh widget, seeded from this learner's explicit choices only.
+    suffix = hashlib.sha256(json.dumps([owner, allowed]).encode()).hexdigest()[:24]
+    widget = "learner_global_assessment_types_" + suffix
+    return st.multiselect(title, options=options, default=initial, key=widget,
+                          on_change=_remember_types, args=(owner, widget, allowed))
 
 
 def _profile(login):
@@ -226,20 +272,19 @@ def _open(account, *, scope=None, login=None, code=None):
     _idle(destination, profile["id"], local=False)
 
     # Discard all quiz state, widget selections, rendered corrections and form
-    # contents. The index notes store is already keyed by learner id, revision
-    # and course. No URL parameter is a source of identity or authorization.
+    # contents. Only validated owners keep their notes and assessment labels.
     kept = {k: v for k, v in s.items() if isinstance(k, str) and k.startswith("_nav_filters_")}
     if isinstance(s.get("_nav_page_learner"), str):
         kept["_nav_page_learner"] = s["_nav_page_learner"]
-    if "_qa_notes_by_course" in s:
+    if "_qa_notes_by_course" in s or _RESULT_TYPES in s:
         # A newly authenticated or recreated invitation must not recover
         # annotations from an earlier grant with a recycled ID / revision.
         owners = {(owner["id"], origin["revision"], current)}
         if grants.get(scope) == grant:
             owners.add((profile["id"], grant.revision, scope))
-        kept["_qa_notes_by_course"] = {
-            key: value for key, value in s["_qa_notes_by_course"].items() if key in owners
-        }
+        for store in ("_qa_notes_by_course", _RESULT_TYPES):
+            if store in s:
+                kept[store] = {key: value for key, value in s[store].items() if key in owners}
     kept[_REGISTRY] = (scope, {current: grants[current], scope: grant})
     st.query_params.clear()
     s.clear()

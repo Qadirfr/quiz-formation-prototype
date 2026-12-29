@@ -122,7 +122,12 @@ def _timeline(entries, *, trainer, area, target=None):
     table_key = "timeline_" + _key(area, keys, display, ss.get(revision, 0))
 
     def jump():
-        event = st.session_state[table_key]["selection"]
+        # Changing training clears the old table before Streamlit can deliver
+        # its pending selection. Never restore the previous course's rows.
+        table = st.session_state.get(table_key)
+        if table is None or "selection" not in table:
+            return
+        event = table["selection"]
         cells = event.get("cells") or []
         if cells:
             choose(_indices(keys, [cells[0][0]]))

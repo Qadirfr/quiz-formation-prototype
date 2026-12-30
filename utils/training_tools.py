@@ -146,7 +146,7 @@ def learner(quiz):
             with st.expander("P20+ · cahier complémentaire hors ligne"):
                 st.write("Ce cahier contient aussi quatre dossiers avec douze travaux écrits. "
                          "Si tu réalises les 20 décisions dans Quiz Formation, ne les refais pas dans le cahier.")
-                st.caption("Les travaux du cahier restent hors ligne. Les cas 01, 24 et 30 se trouvent dans « Examen écrit ».")
+                st.caption("Les travaux du cahier restent hors ligne. Les cas pratiques qui te sont affectés se trouvent dans « Examen écrit ».")
                 st.download_button("Télécharger le cahier ISO", paper, "ISO27001_LA_Cahier.html",
                                    "text/html", key="qa_iso_p20", on_click="ignore")
     training_feedback.render_learner(scope)

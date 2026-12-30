@@ -7200,7 +7200,7 @@ def learner_app(account=None) -> None:
         else:
             st.markdown("### Quiz préparé")
             if iso_pre_only and any(k.startswith("written:iso27001-la-cas-") for k in account["activities"]):
-                st.caption("Pour les missions 01, 24 et 30, choisis « Examen écrit » dans le mode de travail.")
+                st.caption("Pour les cas pratiques qui te sont affectés, choisis « Examen écrit » dans le mode de travail.")
             if resume:
                 if ("pre" in account["activities"] and "pre" not in drafts and
                         st.button("Tester le pré-assessment CDPO", type="primary", key="start_cdpo")):

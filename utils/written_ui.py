@@ -399,7 +399,7 @@ def _assigned_login(groups, slug, login):
     return False
 
 
-_ISO_INITIAL = frozenset(f"iso27001-la-cas-{num}-v1" for num in ("01", "24", "30"))
+_ISO_INITIAL = frozenset(f"iso27001-la-cas-{num:02d}-v1" for num in range(1, 31))
 
 
 def _initial_iso_code(slug, value=None):
